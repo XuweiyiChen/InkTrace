@@ -12,8 +12,8 @@ function inline(text: string): string {
   const codes: string[] = []
   let s = text.replace(/\u0000/g, '').replace(/`([^`\n]+)`/g, (_, c: string) => `\u0000${codes.push(`<code>${esc(c)}</code>`) - 1}\u0000`)
   s = esc(s)
-    .replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, '<strong>$1</strong>')
-    .replace(/(^|[^\w*])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![\w*])/g, '$1<em>$2</em>')
+    .replace(/\*\*(\S(?:.*?\S)??)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^\w*])\*([^\s*](?:.*?[^\s*])??)\*(?![\w*])/g, '$1<em>$2</em>')
   return s.replace(/\u0000(\d+)\u0000/g, (_, i: string) => codes[Number(i)] ?? '')
 }
 
