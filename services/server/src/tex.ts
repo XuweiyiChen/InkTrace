@@ -216,6 +216,8 @@ export interface ImportedProject {
 
 const ENGINE_FLAG: Record<Compiler, string> = { xelatex: '-xelatex', pdflatex: '-pdf', lualatex: '-lualatex' }
 const CAP = 1024 * 1024
+/** a compile may run for this long by default (INKTRACE_COMPILE_TIMEOUT): a tagged LuaLaTeX paper takes a few passes of a minute each */
+const COMPILE_TIMEOUT_MS = 480_000
 
 export class TexToolchain {
   private running = 0
@@ -285,7 +287,7 @@ export class TexToolchain {
    * alive after it finishes (a compile's snapshots): the result comes when the tool is done, and
    * `kill` ends everything it left.
    */
-  run(cmd: string, args: string[], opts: { jobDir: string; cwd: string; timeoutMs: number; env?: Record<string, string>; ro?: string[]; keep?: boolean }): Promise<RunResult & { kill?: () => void }> {
+  run(cmd: string, args: string[], opts: { jobDir: string; cwd: string; timeoutMs: number; env?: Record<string, string>; ro?: string[]; keep?: boolean; cap?: number }): Promise<RunResult & { kill?: () => void }> {
     const env: Record<string, string> = {
       PATH: [this.cfg.texBin, '/usr/bin', '/bin'].filter(Boolean).join(':'),
       HOME: opts.jobDir,
@@ -326,6 +328,7 @@ export class TexToolchain {
       let stderr = ''
       let tail = ''
       let settled = false
+      const cap = opts.cap ?? CAP
       const kill = () => {
         try {
           process.kill(-child.pid!, 'SIGKILL')
@@ -335,7 +338,7 @@ export class TexToolchain {
       }
       child.stdout.on('data', (d: Buffer) => {
         const text = d.toString('utf8')
-        if (stdout.length < CAP) stdout += text
+        if (stdout.length < cap) stdout += text
         if (!opts.keep || settled) return
         tail = (tail + text).slice(-400)
         const m = new RegExp(`(?:^|\\n)${MARK} (\\d+)\\n`).exec(tail)
@@ -346,7 +349,7 @@ export class TexToolchain {
         }
       })
       child.stderr.on('data', (d: Buffer) => {
-        if (stderr.length < CAP) stderr += d.toString('utf8')
+        if (stderr.length < cap) stderr += d.toString('utf8')
       })
       let timedOut = false
       const timer = setTimeout(() => {
@@ -499,7 +502,9 @@ export class TexToolchain {
         jobDir,
         cwd,
         env: { TEXINPUTS: search, BIBINPUTS: search, BSTINPUTS: search, ...(fast ? { SNAP_CTL: ctl, SNAP_EVERY: String(this.cfg.snapEvery ?? 1) } : {}) },
-        timeoutMs: this.cfg.compileTimeoutMs ?? 240_000,
+        timeoutMs: this.cfg.compileTimeoutMs ?? COMPILE_TIMEOUT_MS,
+        // all of latexmk's output, TeX's included: which passes it ran, and why, is spread through it
+        cap: 16 * 1024 * 1024,
         ...(fast ? { keep: true, ro: [path.dirname(this.snapLua)] } : {}),
       },
     )
@@ -511,7 +516,7 @@ export class TexToolchain {
     }
     const issues = parseLog(log, snap.main, cwdRel)
     if (r.timedOut) {
-      const m = L('编译超时（{0} 秒）', Math.round((this.cfg.compileTimeoutMs ?? 240_000) / 1000))
+      const m = L('编译超时（{0} 秒）', Math.round((this.cfg.compileTimeoutMs ?? COMPILE_TIMEOUT_MS) / 1000))
       issues.unshift({ level: 'error', file: null, line: null, message: String(m), i18n: m.toJSON() })
     }
     let pdf: string | null = null
@@ -567,7 +572,21 @@ export class TexToolchain {
         })
       } else r.kill?.()
     }
-    this.cfg.log('compile', { docId, engine: program, ok: res.ok, ms: r.ms, issues: issues.length, pdfBytes, code: r.code, ...(fast ? { snapshots: this.sessions.get(docId)?.hash === hash } : {}) })
+    const runs = latexmkRuns(r.stdout + '\n' + r.stderr)
+    this.cfg.log('compile', {
+      docId,
+      engine: program,
+      ok: res.ok,
+      ms: r.ms,
+      // TeX passes, and each step latexmk took with what made it run (a changed .aux, a missing .bbl ...)
+      passes: runs.passes,
+      runs: runs.runs.map((x) => x.rule + (x.why.length ? ' ← ' + x.why.slice(0, 4).join(', ') + (x.why.length > 4 ? ` +${x.why.length - 4}` : '') : '')),
+      ...(runs.unstable ? { unstable: true } : {}),
+      issues: issues.length,
+      pdfBytes,
+      code: r.code,
+      ...(fast ? { snapshots: this.sessions.get(docId)?.hash === hash } : {}),
+    })
     return res
   }
 
@@ -986,6 +1005,34 @@ function realpathOr(p: string) {
   } catch {
     return p
   }
+}
+
+/**
+ * What latexmk ran, from what it prints: each step ("lualatex", "bibtex main" ...) in order, with
+ * what made it run: the files that changed ("main.aux") or a flag ("go_mode" for -g). `passes`
+ * counts the TeX runs; `unstable` is latexmk giving up after its last allowed pass.
+ */
+export function latexmkRuns(out: string): { runs: Array<{ rule: string; why: string[] }>; passes: number; unstable: boolean } {
+  const runs: Array<{ rule: string; why: string[] }> = []
+  let why: string[] | null = null
+  for (const line of out.split('\n')) {
+    if (/^Rule '[^']+':\s+Reasons for rerun/.test(line)) {
+      why = []
+      continue
+    }
+    const run = /^Run number \d+ of rule '([^']+)'/.exec(line)
+    if (run) {
+      runs.push({ rule: run[1], why: why ?? [] })
+      why = null
+      continue
+    }
+    if (!why) continue
+    const flag = /Reason or flag: '([^']*)'/.exec(line)
+    if (flag) why.push(flag[1])
+    // a file under "Changed files or newly in use/created:" and the like
+    else if (/^ {2}\S/.test(line) && !line.trimEnd().endsWith(':')) why.push(line.trim())
+  }
+  return { runs, passes: runs.filter((x) => /^(pdf|lua|xe)?latex$/.test(x.rule)).length, unstable: /Maximum runs of \S+ reached/.test(out) }
 }
 
 /** Files TeX wrote last time (.aux, .bbl ...) into the folder this compile uses: fewer passes. */

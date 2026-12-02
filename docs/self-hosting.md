@@ -92,7 +92,7 @@ All settings live in `.env`.
 | `INKTRACE_DATA_DIR` | `./data` | files, PDFs, builds, uploaded originals, signing photos |
 | `INKTRACE_TEXLIVE_BIN`, `INKTRACE_PANDOC` | from `PATH` | the TeX toolchain |
 | `INKTRACE_SANDBOX` | `bwrap` when installed | `none` turns the sandbox off; development only |
-| `INKTRACE_COMPILE_TIMEOUT` | `240` | seconds per compile; tagged LuaLaTeX papers can take a minute or two |
+| `INKTRACE_COMPILE_TIMEOUT` | `480` | seconds per compile; a long tagged LuaLaTeX paper runs TeX a few times, up to a minute each |
 | `INKTRACE_FAST_PREVIEW` | on with bwrap | `0` turns off [fast preview](architecture.md#fast-preview) of LuaLaTeX projects; it keeps memory per open project (a long tagged paper: one to two GB, capped at 30% of the machine's) |
 | `INKTRACE_FACE_PYTHON`, `INKTRACE_FACE_MODELS` | | face check for signing |
 | `INKTRACE_FIGURE_PYTHON` | | Python with matplotlib, for figures |
@@ -199,7 +199,7 @@ Back up both together, for example a nightly `pg_dump` and a copy of the data di
 | LuaLaTeX: "no writeable cache path" or fonts "not loadable" | Run `scripts/setup-tex.sh` (it builds the font index), and keep InkTrace up to date: each compile gets its own font cache |
 | Missing characters in Hindi, Thai or Hebrew | `scripts/setup-tex.sh` installs the fonts |
 | acmart: "You do not have the libertine package installed" (or inconsolata, newtxmath) | `scripts/setup-tex.sh` installs them; without them the paper is set in fallback fonts |
-| A big paper stops with "compile timed out" | Raise `INKTRACE_COMPILE_TIMEOUT` |
+| A big paper stops with "compile timed out" | Raise `INKTRACE_COMPILE_TIMEOUT`. Each `compile` line in the server log says how many TeX passes it took and what made each one run |
 | `acmart.cls` or `\input{src/…}` not found | Update: InkTrace now compiles from the folder the main file's paths are written from |
 | Nobody can sign | Set up the face check (see Install) and restart |
 | The camera doesn't open | Use HTTPS, or `localhost` through an SSH tunnel |
