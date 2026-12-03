@@ -32,6 +32,7 @@ import type {
   UpdateRow,
   User,
   Memory,
+  PaperNotes,
   HomeMessage,
 } from './types'
 
@@ -51,6 +52,7 @@ export class MemoryStore implements Store {
   receipts = new Map<string, StoredReceipt>()
   chat: ChatMessage[] = []
   memories: Memory[] = []
+  notes: PaperNotes[] = []
   home: HomeMessage[] = []
   signatures: SignatureRow[] = []
   proposals: Proposal[] = []
@@ -435,6 +437,16 @@ export class MemoryStore implements Store {
   }
   async deleteMemory(userId: string, id: string) {
     this.memories = this.memories.filter((m) => !(m.user_id === userId && m.id === id))
+  }
+  async listNotes(docId: string, userId: string, limit = 30) {
+    return this.notes.filter((n) => n.doc_id === docId && n.user_id === userId).sort((a, b) => b.rev - a.rev).slice(0, limit).map((n) => ({ ...n }))
+  }
+  async addNotes(n: Omit<PaperNotes, 'rev' | 'created_at'>, baseRev: number) {
+    const cur = (await this.listNotes(n.doc_id, n.user_id, 1))[0]?.rev ?? 0
+    if (cur !== baseRev) return null
+    const row: PaperNotes = { ...n, rev: cur + 1, created_at: now() }
+    this.notes.push(row)
+    return { ...row }
   }
   async addSignature(s: Omit<SignatureRow, 'created_at' | 'removed_at'>) {
     const row: SignatureRow = { ...s, created_at: now(), removed_at: null }

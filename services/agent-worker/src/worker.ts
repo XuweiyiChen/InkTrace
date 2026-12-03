@@ -54,6 +54,18 @@ export interface WorkerFile {
   kind: 'text' | 'blob'
   hash: string
   text?: string
+  /** size and type (not text files) */
+  bytes?: number
+  mime?: string
+}
+
+/** a tool the agent uses to look at a paper, run by the server */
+export interface LookAction {
+  tool: string
+  path: string
+  text: string
+  from: number
+  to: number
 }
 
 export type Activity = Record<string, Array<{ offset: number; ago_ms: number }>>
@@ -76,8 +88,10 @@ export interface EditSpec {
 
 /** What the agent keeps in mind for a task besides the files (GET /v1/tasks/:id/context). */
 export interface TaskContext {
-  /** this project's conversation before the request, oldest first */
+  /** this project's conversation before the request, oldest first (the newest part of it) */
   history: Array<{
+    /** its number in the whole conversation, oldest first */
+    n?: number
     at: string
     who: 'person' | 'agent'
     name?: string
@@ -90,6 +104,10 @@ export interface TaskContext {
   /** proposals still waiting, for decisions asked for in words */
   pending: Array<{ id: string; path: string; line: number | null; before: string; after: string; why: string | null; task: string; stale: boolean; by?: string }>
   pending_total: number
+  /** how long the whole conversation is */
+  history_total?: number
+  /** the agent's notes on this paper for this person (rev 0: none yet) */
+  notes?: { text: string; rev: number }
 }
 /** The draft typeset on a copy (POST /v1/tasks/:id/try). */
 export interface TryResult {
@@ -115,6 +133,10 @@ export interface WorkerApi {
   context?(taskId: string): Promise<TaskContext | null>
   /** preferences the requester stated, kept for all their papers */
   remember?(taskId: string, items: string[]): Promise<void>
+  /** the agent's tools for looking at a paper (any file, the conversation), run by the server; null: a server without them */
+  look?(taskId: string, actions: LookAction[], docId?: string): Promise<string[] | null>
+  /** the agent's notes on the paper, as it finishes (`baseRev`: the ones it was shown) */
+  saveNotes?(taskId: string, baseRev: number, text: string): Promise<{ saved: boolean; rev?: number; reason?: string }>
   /** decisions on proposals the requester asked for in words: a card to confirm (`text` goes with it) */
   plan?(taskId: string, items: PlanItem[], text: string): Promise<{ message: unknown | null } | null>
   /** typeset the draft on a copy of the project (nobody's text changes) */
@@ -310,6 +332,13 @@ export function httpApi(serverUrl: string, token: string, hooks: { onClaim?: (re
     dispatch: async (taskId, epoch, requests) => call(`/v1/tasks/${taskId}/dispatch`, { task_epoch: epoch, requests }),
     context: async (taskId) => call(`/v1/tasks/${taskId}/context`).catch(() => null),
     remember: async (taskId, items) => void (await call(`/v1/tasks/${taskId}/remember`, { items })),
+    look: async (taskId, actions, docId) =>
+      call(`/v1/tasks/${taskId}/look`, { actions, ...(docId ? { doc_id: docId } : {}) }).then(
+        (r) => r.results as string[],
+        // a server from before these tools: the agent looks at the text files itself
+        (err) => (/: 404 /.test(String(err?.message)) ? null : Promise.reject(err)),
+      ),
+    saveNotes: async (taskId, baseRev, text) => call(`/v1/tasks/${taskId}/notes`, { base_rev: baseRev, text }),
     plan: async (taskId, items, text) => call(`/v1/tasks/${taskId}/plan`, { items, text }),
     tryDraft: async (taskId, edits, files) => call(`/v1/tasks/${taskId}/try`, { edits, files }),
     tryPage: async (taskId, page) => call(`/v1/tasks/${taskId}/try/pages/${page}`),

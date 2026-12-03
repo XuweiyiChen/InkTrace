@@ -15,6 +15,7 @@ import type { Invite, SignupCode, GithubLink, UserGithub, NewProposal, Proposal,
   StoredReceipt,
   ChatMessage,
   Memory,
+  PaperNotes,
   HomeMessage,
   SignatureRow,
   Account,
@@ -204,6 +205,16 @@ create table if not exists user_memories (
   created_at timestamptz not null default now()
 );
 create index if not exists user_memories_user_idx on user_memories(user_id, created_at);
+create table if not exists paper_notes (
+  doc_id text not null,
+  user_id text not null references users(id),
+  rev integer not null,
+  text text not null,
+  by_who text not null check (by_who in ('agent','person')),
+  task_id text,
+  created_at timestamptz not null default now(),
+  primary key (doc_id, user_id, rev)
+);
 alter table tasks alter column doc_id drop not null;
 alter table tasks add column if not exists state jsonb;
 create index if not exists tasks_user_idx on tasks(created_by, created_at);
@@ -765,6 +776,21 @@ export class PgStore implements Store {
   }
   async deleteMemory(userId: string, id: string) {
     await this.pool.query(`delete from user_memories where user_id = $1 and id = $2`, [userId, id])
+  }
+  private notesRow = (x: any): PaperNotes => ({ doc_id: x.doc_id, user_id: x.user_id, rev: Number(x.rev), text: x.text, by: x.by_who, task_id: x.task_id, created_at: iso(x.created_at)! })
+  async listNotes(docId: string, userId: string, limit = 30) {
+    const r = await this.pool.query(`select * from paper_notes where doc_id = $1 and user_id = $2 order by rev desc limit $3`, [docId, userId, limit])
+    return r.rows.map(this.notesRow)
+  }
+  async addNotes(n: Omit<PaperNotes, 'rev' | 'created_at'>, baseRev: number) {
+    // the next revision only if the newest is still the one it was based on (the key keeps two at once apart)
+    const r = await this.pool.query(
+      `insert into paper_notes(doc_id, user_id, rev, text, by_who, task_id)
+         select $1, $2, $3 + 1, $4, $5, $6 where coalesce((select max(rev) from paper_notes where doc_id = $1 and user_id = $2), 0) = $3
+       on conflict do nothing returning *`,
+      [n.doc_id, n.user_id, baseRev, n.text, n.by, n.task_id],
+    )
+    return r.rows[0] ? this.notesRow(r.rows[0]) : null
   }
   async addSignature(s: Omit<SignatureRow, 'created_at' | 'removed_at'>) {
     await this.pool.query(

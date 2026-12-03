@@ -395,6 +395,19 @@ details.receipts summary { cursor: pointer; color: var(--mute); font-size: 12.5p
 .chat-box .btn.listening { color: var(--pink); background: var(--accent-soft); box-shadow: 0 0 0 0 rgba(255, 42, 109, .7); animation: pulse 1.4s infinite; }
 @media (prefers-reduced-motion: reduce) { .chat-box .btn.listening { animation: none; } }
 .chat-box .btn { height: 32px; width: 36px; padding: 0; justify-content: center; flex: none; }
+/* files put in the project from the chat box, going with the next message */
+.chat-files { display: flex; flex-wrap: wrap; gap: 6px; }
+.file-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 2px 6px 2px 8px; border: 1px solid var(--line-2); border-radius: 99px; background: var(--night); color: var(--ink-2); font: 12px/1.6 var(--sans); }
+.file-chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-chip svg { width: 13px; height: 13px; flex: none; }
+.file-chip .x { border: 0; background: none; color: var(--mute); cursor: pointer; padding: 0 2px; display: inline-flex; }
+.file-chip .x:hover { color: var(--pink); }
+button.file-chip { cursor: pointer; }
+button.file-chip:hover { border-color: var(--cyan); color: var(--cyan); }
+.msg-files { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.chat.drop-over { outline: 2px dashed var(--cyan); outline-offset: -6px; background: rgba(5, 217, 232, .06); }
+.t-notes { margin-top: 4px; font-size: 12.5px; }
+.t-notes .link svg { width: 13px; height: 13px; vertical-align: -2px; margin-right: 4px; }
 .ed .cm-editor { height: 100%; }
 .ed .cm-editor.cm-focused { outline: none; }
 .blob { overflow: auto; padding: 24px; background: var(--night); }
@@ -825,6 +838,15 @@ html:has(.ws), html:has(.ws) body { overflow: clip; height: 100%; }
 .mem-t { flex: 1; overflow-wrap: anywhere; }
 .mem-add { display: flex; gap: 8px; }
 .mem-add .field { flex: 1; min-width: 0; }
+/* the agent's notes on a paper */
+.notes-text { width: 100%; min-height: 220px; resize: vertical; font: 13px/1.6 var(--sans); border: 1px solid var(--line-2); border-radius: 7px; padding: 8px 10px; background: var(--night); color: var(--ink); }
+.notes-text::placeholder { color: #6e609c; }
+.notes-text:focus { border-color: var(--cyan); outline: none; box-shadow: var(--glow-cyan); }
+.notes-bar { display: flex; align-items: center; gap: 8px; }
+.notes-bar .grow { flex: 1; }
+.notes-old summary { cursor: pointer; color: var(--ink-2); font-size: 13px; }
+.notes-old .mem-list { margin-top: 6px; }
+.notes-old .mem-t { white-space: pre-line; }
 /* a conflicted file here and on GitHub, side by side */
 .modal.wide { width: min(1040px, 100%); }
 .gh-conflicts li .gh-cmp { flex-basis: 100%; }

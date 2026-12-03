@@ -38,6 +38,7 @@ import { renderMarkdown } from '../markdown'
 import { downloadPdf } from '../download'
 import { createPdfReview } from '../pdfreview'
 import { memoryDialog } from '../memory'
+import { notesDialog } from '../notes'
 import { myModelsDialog } from '../mymodels'
 import { connectThisComputer, desktop, untilOnline } from '../desktop'
 import { githubDialog } from '../github'
@@ -301,6 +302,7 @@ export async function renderWorkspace(mount: HTMLElement, projectId: string, doc
               <span class="chip red" id="chat-running" hidden><span class="dot"></span>${tr('运行中')}</span>
               <span class="muted small chat-sub" title="${tr('每个人和 agent 的对话各自独立。agent 改的地方标在稿子里，合作者看得到改了什么、是谁的请求。')}">${tr('只有你看得到这段对话，改动大家都看得到')}</span>
               <span class="grow"></span>
+              <button class="btn ghost sm" id="chat-notes" type="button" title="${tr('agent 对这篇论文的笔记：每次请求前先看，做完后更新。只有你看得到')}">${icon('book')}<span>${tr('笔记')}</span></button>
               <button class="btn ghost sm" id="chat-toggle" aria-expanded="true" title="${tr('收起或展开')}">${icon('chevron')}</button>
             </header>
             <ol class="chat-log" id="chat-log"></ol>
@@ -315,7 +317,10 @@ export async function renderWorkspace(mount: HTMLElement, projectId: string, doc
                 <span class="grow"></span>
                 <span class="sel-chip" id="sel-chip" hidden></span>
               </div>
+              <div class="chat-files" id="chat-files" hidden></div>
               <div class="chat-box">
+                <button class="btn ghost" type="button" id="chat-attach" title="${tr('附上文件：放进项目，并告诉 agent 这条消息说的是它们（也可以拖进来或粘贴）')}">${icon('clip')}</button>
+                <input type="file" id="chat-attach-input" multiple hidden>
                 <textarea id="chat-text" rows="1" maxlength="20000" placeholder="${tr('告诉 agent 要改什么，例如：把“方法”替换为“分析框架”（Shift + Enter 发送，Enter 换行）')}"></textarea>
                 ${voiceSupported ? `<button class="btn ghost" type="button" id="chat-mic" aria-pressed="false" title="${voiceTitle()}">${icon('mic')}</button>` : ''}
                 <button class="btn primary" type="submit" title="${tr('发送')}">${icon('send')}</button>
@@ -1869,7 +1874,7 @@ export async function renderWorkspace(mount: HTMLElement, projectId: string, doc
   }
   interface Msg {
     i18n?: { key: string; params: unknown[] } | null
-    data?: { plan?: Plan; from_home?: string } | null
+    data?: { plan?: Plan; from_home?: string; attachments?: string[] } | null
     id: string
     role: 'user' | 'agent'
     user_id: string | null
@@ -1951,7 +1956,7 @@ export async function renderWorkspace(mount: HTMLElement, projectId: string, doc
 
   /** what the agent did in a step, in the reader's language */
   const stepAction = (a: StepAction) =>
-    a.tool === 'compile' ? tr('编译') : a.tool === 'outline' ? tr('看大纲') : a.tool === 'search' ? tr('搜索“{0}”', a.text ?? '') : a.tool === 'read' ? tr('读 {0} 第 {1}–{2} 行', a.path ?? '', a.from ?? 1, a.to ?? a.from ?? 1) : a.tool === 'page' ? tr('看第 {0} 页', a.page ?? 1) : String(a.tool)
+    a.tool === 'compile' ? tr('编译') : a.tool === 'outline' ? tr('看大纲') : a.tool === 'search' ? tr('搜索“{0}”', a.text ?? '') : a.tool === 'read' ? tr('读 {0} 第 {1}–{2} 行', a.path ?? '', a.from ?? 1, a.to ?? a.from ?? 1) : a.tool === 'page' ? tr('看第 {0} 页', a.page ?? 1) : a.tool === 'history' ? (a.text ? tr('在以前的对话里找“{0}”', a.text) : tr('看以前的对话')) : String(a.tool)
   const stepSaw = (s: NonNullable<StepSaw>) =>
     !s.ok ? tr('编译失败') : [s.pages ? tr('{0} 页', s.pages) : '', s.overfull ? tr('{0} 处 overfull', s.overfull) : '', s.errors ? tr('{0} 个错误', s.errors) : ''].filter(Boolean).join('，')
   const taskCard = (t: Task) => {
@@ -1978,7 +1983,7 @@ export async function renderWorkspace(mount: HTMLElement, projectId: string, doc
       ${mdl ? `<div class="t-model">${icon('spark')}<span>${esc(mdl)}</span><span class="where ${t.params?.vendor ? 'out' : 'here'}">${esc(t.params?.where === 'local' ? (t.params?.vendor ? tr('从你的电脑发给 {0}', String(t.params.vendor)) : tr('在你的电脑上')) : whereLabel(String(t.params?.vendor ?? '')))}</span>${t.params?.where === 'local' && t.params?.host ? `<span class="muted small">${icon('laptop')}${esc(String(t.params.host))}</span>` : t.params?.where === 'key' ? `<span class="muted small">${icon('key')}${tr('你的 key')}</span>` : ''}${rv ? `<span class="chip sm">${tr('审阅')}</span>` : `<span class="chip sm">${tr('直接改')}</span>`}</div>` : rv ? `<div class="t-model"><span class="chip sm">${tr('审阅')}</span></div>` : ''}
       <div class="t-meta"><div class="meter"><i style="width:${pct}%"></i></div><span class="num">${done} / ${total || '—'}</span></div>
       <div class="t-note">${note(t)}</div>
-      ${now}${stepList}
+      ${now}${stepList}${t.report?.notes ? `<div class="t-notes"><button class="link" data-open-notes>${icon('book')}${tr('更新了笔记')}</button></div>` : ''}
       <div class="t-actions">
         ${active ? `<button class="btn sm danger" data-act="stop">${icon('stop')}${tr('停止')}</button>` : ''}
         ${v.pending ? `<button class="btn sm primary" data-act="review">${icon('check')}${tr('去审阅（{0}）', v.pending)}</button>` : ''}
@@ -2047,7 +2052,8 @@ export async function renderWorkspace(mount: HTMLElement, projectId: string, doc
             const mine = m.user_id === me.id
             // said while their request was being worked on (it went to that task), or handed here by their own agent
             const tag = m.task_id ? `<span class="chip sm">${tr('给正在做的任务')}</span>` : m.data?.from_home ? `<span class="chip sm">${icon('spark')}${tr('来自我的 agent')}</span>` : ''
-            return `<li class="msg user${mine ? ' me' : ''}"><span class="avatar" style="--c:${userColor(m.user_id ?? '')}">${esc(initials(m.user_name ?? '?'))}</span><div class="bubble"><div class="who">${esc(m.user_name ?? tr('成员'))}${mine ? tr('（你）') : ''} · ${esc(ago(m.created_at))} ${tag}</div>${fmt(m.text)}</div></li>`
+            const files = (m.data?.attachments ?? []).map((p) => `<button type="button" class="file-chip" data-open-path="${esc(p)}" title="${tr('打开')}">${icon('file')}<span>${esc(p)}</span></button>`).join('')
+            return `<li class="msg user${mine ? ' me' : ''}"><span class="avatar" style="--c:${userColor(m.user_id ?? '')}">${esc(initials(m.user_name ?? '?'))}</span><div class="bubble"><div class="who">${esc(m.user_name ?? tr('成员'))}${mine ? tr('（你）') : ''} · ${esc(ago(m.created_at))} ${tag}</div>${fmt(m.text)}${files ? `<div class="msg-files">${files}</div>` : ''}</div></li>`
           }
           const t = m.task_id ? byId.get(m.task_id) : undefined
           const card = t && !carded.has(t.id) ? (carded.add(t.id), taskCard(t)) : ''
@@ -2147,7 +2153,12 @@ export async function renderWorkspace(mount: HTMLElement, projectId: string, doc
     if (scope) selDismissed = selKey()
     try {
       const decide = localStorage.getItem(DECIDE) === 'auto' ? { decide: 'auto' } : {}
-      const r = await api<{ messages: Msg[] }>(`/v1/docs/${docId}/chat`, { text, mode: agentMode, ...modelPick(), ...decide, ...(command ? { command } : {}), ...(scope ? { scope } : {}), ...extra })
+      const files = command ? [] : [...attached]
+      const r = await api<{ messages: Msg[] }>(`/v1/docs/${docId}/chat`, { text, mode: agentMode, ...modelPick(), ...decide, ...(command ? { command } : {}), ...(scope ? { scope } : {}), ...(files.length ? { attachments: files } : {}), ...extra })
+      if (files.length) {
+        attached = attached.filter((x) => !files.includes(x))
+        paintAttached()
+      }
       paintSelection()
       messages.push(...r.messages)
       agentJson = ''
@@ -2158,6 +2169,75 @@ export async function renderWorkspace(mount: HTMLElement, projectId: string, doc
       toast(err instanceof ApiError ? err.message : String(err), 'err')
     }
   }
+  // files put in the project from the chat box: they go with the next message, so the agent knows what it is about
+  let attached: string[] = []
+  const paintAttached = () => {
+    const box = $('#chat-files')
+    box.hidden = !attached.length
+    box.innerHTML = attached.map((p) => `<span class="file-chip">${icon('file')}<span>${esc(p)}</span><button type="button" class="x" data-unattach="${esc(p)}" title="${tr('不随消息发送（文件留在项目里）')}">${icon('x')}</button></span>`).join('')
+  }
+  /** a path at the top of the project not taken yet: "name (2).ext" if it is */
+  const freePath = (name: string) => {
+    const p = normalizePath(name)
+    if (!p || !fileByPath(ydoc, p)) return p
+    const dot = p.lastIndexOf('.')
+    const [stem, ext] = dot > 0 ? [p.slice(0, dot), p.slice(dot)] : [p, '']
+    for (let i = 2; i < 100; i++) if (!fileByPath(ydoc, `${stem} (${i})${ext}`)) return `${stem} (${i})${ext}`
+    return null
+  }
+  const attach = async (list: FileList | File[]) => {
+    for (const f of Array.from(list)) {
+      const p = freePath(f.name)
+      if (!p) {
+        toast(tr('文件名不合法：{0}', f.name), 'err')
+        continue
+      }
+      const done = toast(tr('正在上传 {0}', p), 'info', 120_000)
+      try {
+        await uploadFile(`/v1/docs/${docId}/files?path=${encodeURIComponent(p)}`, f)
+        attached = [...attached, p]
+        paintAttached()
+      } catch (err) {
+        toast(err instanceof ApiError ? err.message : String(err), 'err')
+      } finally {
+        done()
+      }
+    }
+    $<HTMLTextAreaElement>('#chat-text').focus()
+  }
+  const attachInput = $<HTMLInputElement>('#chat-attach-input')
+  $('#chat-attach').onclick = () => attachInput.click()
+  attachInput.onchange = () => {
+    if (attachInput.files?.length) attach(attachInput.files)
+    attachInput.value = ''
+  }
+  $('#chat-files').addEventListener('click', (e) => {
+    const x = (e.target as HTMLElement).closest<HTMLElement>('[data-unattach]')
+    if (!x) return
+    attached = attached.filter((p) => p !== x.dataset.unattach)
+    paintAttached()
+  })
+  const chatPane = $('#chat')
+  chatPane.addEventListener('dragover', (e) => {
+    if (!e.dataTransfer?.types.includes('Files')) return
+    e.preventDefault()
+    chatPane.classList.add('drop-over')
+  })
+  chatPane.addEventListener('dragleave', (e) => {
+    if (!chatPane.contains(e.relatedTarget as Node | null)) chatPane.classList.remove('drop-over')
+  })
+  chatPane.addEventListener('drop', (e) => {
+    chatPane.classList.remove('drop-over')
+    if (!e.dataTransfer?.files.length) return
+    e.preventDefault()
+    attach(e.dataTransfer.files)
+  })
+  $('#chat-text').addEventListener('paste', (e: ClipboardEvent) => {
+    if (!e.clipboardData?.files.length) return
+    e.preventDefault()
+    attach(e.clipboardData.files)
+  })
+  $('#chat-notes').onclick = () => notesDialog(docId)
   const sizeInput = () => {
     const ta = $<HTMLTextAreaElement>('#chat-text')
     ta.style.height = 'auto'
@@ -2472,6 +2552,12 @@ export async function renderWorkspace(mount: HTMLElement, projectId: string, doc
   })
   chatLog.addEventListener('click', async (e) => {
     const t = e.target as HTMLElement
+    if (t.closest('[data-open-notes]')) return notesDialog(docId)
+    const opened = t.closest<HTMLElement>('[data-open-path]')
+    if (opened) {
+      const f = fileByPath(ydoc, opened.dataset.openPath!)
+      return f ? openFile(f.id) : toast(tr('项目里已经没有 {0}', opened.dataset.openPath!), 'err')
+    }
     const show = t.closest<HTMLElement>('[data-plan-show]')
     if (show) {
       showTab('review')

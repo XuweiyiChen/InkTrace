@@ -24,6 +24,8 @@ export interface TexConfig {
   /** TeX Live bin dir (contains latexmk, xelatex ...); null = use PATH */
   texBin: string | null
   pandoc: string
+  /** PDF to text (poppler-utils), for the agent to read PDFs in a project (default: pdftotext on PATH) */
+  pdftotext?: string
   sandbox: 'bwrap' | 'none'
   dataDir: string
   assetsDir: string
@@ -967,6 +969,28 @@ export class TexToolchain {
       const res: ImportedProject = { texts: [], blobs: [], main: 'main.tex', compiler: cjk ? 'xelatex' : langVars.length ? lang.compiler : 'pdflatex', warnings: r.stderr.split('\n').map((s) => s.trim()).filter(Boolean).slice(0, 50) }
       await collect(out, '', res)
       return res
+    } finally {
+      await rm(jobDir, { recursive: true, force: true })
+    }
+  }
+
+  /**
+   * A file people put in a project, as text for the agent to read: Word and OpenDocument as
+   * LaTeX (the body only), a PDF as its text.
+   */
+  async readableText(kind: 'docx' | 'odt' | 'pdf', bytes: Buffer): Promise<string> {
+    const jobDir = path.join(this.cfg.dataDir, 'jobs', 'read-' + randomBytes(6).toString('hex'))
+    await mkdir(jobDir, { recursive: true })
+    try {
+      await writeFile(path.join(jobDir, 'in.' + kind), bytes)
+      const how = { jobDir, cwd: jobDir, timeoutMs: this.cfg.convertTimeoutMs ?? 60_000, cap: 8 * 1024 * 1024 }
+      const r =
+        kind === 'pdf'
+          ? await this.run(this.cfg.pdftotext ?? 'pdftotext', ['-layout', '-enc', 'UTF-8', 'in.pdf', '-'], how)
+          : await this.run(this.cfg.pandoc, ['in.' + kind, '-f', kind, '-t', 'latex', '--wrap=none', ...(kind === 'docx' ? ['--track-changes=accept'] : [])], how)
+      // said to the agent, in English like the rest of what it reads
+      if (r.code !== 0) throw new Error((r.timedOut ? 'timed out' : (r.stderr || r.stdout).trim().slice(0, 300)) || `exit ${r.code}`)
+      return r.stdout
     } finally {
       await rm(jobDir, { recursive: true, force: true })
     }

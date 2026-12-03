@@ -49,6 +49,15 @@ import {
   type RevertPlan,
   locateText,
   wordHunks,
+  readLines,
+  searchText,
+  outlineText,
+  historyLook,
+  readableKind,
+  fileKindText,
+  sizeText,
+  type LookText,
+  type LookMessage,
 } from '@inktrace/document-core'
 import * as Y from 'yjs'
 import { PROVIDERS, effortsOf, keyVendor, listKeyModels, type KeyProvider, type ModelSources } from '@inktrace/models'
@@ -60,7 +69,7 @@ import { texLang } from './texlang'
 import { type Intent, asksForHelp, parseIntent } from './intent'
 import { L, LocalMsg, MsgError, render, requestLang } from './i18n'
 import { MATCH_THRESHOLD, checkPhoto, cosine, type FaceVerifier } from './face'
-import { ROLES, type ChatMessage, type DecisionPlan, type NewProposal, type Proposal, type SignatureRow, type DocumentRow, type GithubLink, type ProjectRow, type Role, type SessionKind, type SessionRow, type Store, type Task, type TaskStatus } from './store/types'
+import { ROLES, type ChatMessage, type DecisionPlan, type NewProposal, type PaperNotes, type Proposal, type SignatureRow, type DocumentRow, type GithubLink, type ProjectRow, type Role, type SessionKind, type SessionRow, type Store, type Task, type TaskStatus } from './store/types'
 
 export interface AppConfig {
   secret: string
@@ -2712,13 +2721,17 @@ export function createApp(store: Store, cfg: AppConfig) {
     // long instructions are fine (reviewers' comments pasted in): up to 20,000 characters
     if (!text || text.length > 20_000) throw new HttpError(400, L('消息需要 1 到 {0} 个字符', '20000'))
     const mode: 'review' | 'direct' = body.mode === 'direct' ? 'direct' : 'review'
+    // files put in the project from the chat box with this message
+    const asked: unknown[] = Array.isArray(body.attachments) ? body.attachments : []
+    const attachments = [...new Set(asked.map((x) => normalizePath(String(x ?? ''))))].filter((p): p is string => !!p && !!fileByPath(room.doc, p)).slice(0, 20)
+    const data = attachments.length ? { attachments } : null
     // said while their own request is being worked on: it goes to that task, heard at its next step
     const parsed = body.command ? null : parseIntent(text)
     if (parsed?.kind === 'help' && !body.scope && !body.issue && !asksForHelp(text)) {
       const live = (await store.listTasks(doc.id)).find((t) => t.status === 'running' && t.kind === 'edit' && t.created_by === u.uid)
-      if (live) return { messages: [await store.addChat({ id: rid('m'), doc_id: doc.id, owner: u.uid, role: 'user', user_id: u.uid, text, task_id: live.id })], steered: live.id }
+      if (live) return { messages: [await store.addChat({ id: rid('m'), doc_id: doc.id, owner: u.uid, role: 'user', user_id: u.uid, text, task_id: live.id, data })], steered: live.id }
     }
-    const mine = await store.addChat({ id: rid('m'), doc_id: doc.id, owner: u.uid, role: 'user', user_id: u.uid, text, task_id: null })
+    const mine = await store.addChat({ id: rid('m'), doc_id: doc.id, owner: u.uid, role: 'user', user_id: u.uid, text, task_id: null, data })
     const say = (reply: LocalMsg, task_id: string | null = null) => store.addChat({ id: rid('m'), doc_id: doc.id, owner: u.uid, role: 'agent', user_id: null, text: String(reply), i18n: reply.toJSON(), task_id })
     const titleOf = (t: { params: Record<string, unknown> }) => L('把“{0}”替换为“{1}”', String(t.params.find ?? ''), String(t.params.replace ?? ''))
     // the chat buttons say what they mean; typed text is read in any interface language
@@ -2761,7 +2774,7 @@ export function createApp(store: Store, cfg: AppConfig) {
       } else if (!asksForHelp(text)) {
         // decisions asked for in words: confirmed in the chat first, unless this person said to go ahead
         const decide = body.decide === 'auto' ? 'auto' : 'confirm'
-        const t = await createModelTask(doc, u, 'edit', { instruction: text, mode, lang: ctx.lang, scope: scopeOf(room, body.scope), issue: issueOf(body.issue), decide }, text, pickOf(body))
+        const t = await createModelTask(doc, u, 'edit', { instruction: text, mode, lang: ctx.lang, scope: scopeOf(room, body.scope), issue: issueOf(body.issue), decide, ...(attachments.length ? { attachments } : {}) }, text, pickOf(body))
         if (!t) reply = await say(L('还没有可用的模型：在头像菜单「我的连接」里加一把自己的 key，或者在你的电脑上启动 agent。在那之前我只能查找替换，例如“方法 → 分析框架”。'))
         else {
           const how = mode === 'review' ? L('改动会先作为提议标在源稿里，等你逐处审阅。') : L('改动会直接写进源稿，你可以随时停止或撤回。')
@@ -3047,8 +3060,11 @@ export function createApp(store: Store, cfg: AppConfig) {
    * A person's conversation with a paper's agent, for the agent: each request, the agent's reply,
    * what became of its proposals (with people's notes). `self`: the task asking, whose own request is not history.
    */
+  /** files a person put in the project with a message (from the chat box), for the agent */
+  const attachedText = (paths?: string[] | null) => (paths?.length ? `\n(attached, now in the project: ${paths.join(', ')})` : '')
   async function paperHistory(docId: string, owner: string | null, lang: string, self: Task | null) {
-    const [chat, props, tasks] = await Promise.all([owner ? store.listChat(docId, owner, 400) : [], store.listProposals(docId), store.listTasks(docId)])
+    // all of it: the agent is shown the newest and finds the rest with its history tool
+    const [chat, props, tasks] = await Promise.all([owner ? store.listChat(docId, owner, 5000) : [], store.listProposals(docId), store.listTasks(docId)])
     const byTask = new Map<string, Proposal[]>()
     for (const p of props) byTask.set(p.task_id, [...(byTask.get(p.task_id) ?? []), p])
     const taskById = new Map(tasks.map((x) => [x.id, x]))
@@ -3066,13 +3082,16 @@ export function createApp(store: Store, cfg: AppConfig) {
     const card = (p: DecisionPlan) =>
       p.status === 'waiting' ? ' [a card of these decisions, waiting for someone to confirm]' : p.status === 'cancelled' ? ' [a card of these decisions: cancelled, nothing decided]' : ` [a card of these decisions: confirmed; ${p.result?.accepted ?? 0} accepted, ${p.result?.rejected ?? 0} rejected${p.result?.failed ? `, ${p.result.failed} failed` : ''}]`
     // of a task's messages only its last (the reply) is kept; "I asked Claude Code to do it" adds nothing
-    const history = kept.flatMap<object>((m, i) => {
-      if (m.role === 'user') return [{ at: m.created_at, who: 'person' as const, name: m.user_name ?? '', text: m.text }]
-      if (m.task_id && last.get(m.task_id) !== i) return []
-      const text = (m.i18n ? render(m.i18n, lang) : m.text) + (m.data?.plan ? card(m.data.plan) : '')
-      const x = m.task_id && last.get(m.task_id) === i ? taskById.get(m.task_id) : undefined
-      return [{ at: m.created_at, who: 'agent' as const, text, task: x ? outcomeOf(x, byTask.get(x.id) ?? []) : null }]
-    })
+    const history = kept
+      .flatMap<LookMessage>((m, i) => {
+        if (m.role === 'user') return [{ at: m.created_at, who: 'person' as const, name: m.user_name ?? '', text: m.text + attachedText(m.data?.attachments) }]
+        if (m.task_id && last.get(m.task_id) !== i) return []
+        const text = (m.i18n ? render(m.i18n, lang) : m.text) + (m.data?.plan ? card(m.data.plan) : '')
+        const x = m.task_id && last.get(m.task_id) === i ? taskById.get(m.task_id) : undefined
+        return [{ at: m.created_at, who: 'agent' as const, text, task: x ? outcomeOf(x, byTask.get(x.id) ?? []) : null }]
+      })
+      // numbered, oldest first: the agent asks for messages by number
+      .map((m, i) => ({ ...m, n: i + 1 }))
     return { history, props, taskById }
   }
 
@@ -3094,7 +3113,128 @@ export function createApp(store: Store, cfg: AppConfig) {
       const by = taskById.get(p.task_id)?.created_by
       return { id: p.id, path: p.path, line: pl.line, before: p.before, after: p.after, why: p.why, task: taskById.get(p.task_id)?.title ?? '', stale: pl.stale, by: by && by !== t.created_by ? (names.get(by) ?? '') : '' }
     })
-    return { history, preferences: memories.map((m) => m.text), pending, pending_total: waiting.length }
+    const notes = t.created_by ? (await store.listNotes(t.doc_id, t.created_by, 1))[0] : undefined
+    // the newest messages (the agent shows what fits and finds the rest with its history tool)
+    return {
+      history: history.slice(-300),
+      history_total: history.length,
+      preferences: memories.map((m) => m.text),
+      pending,
+      pending_total: waiting.length,
+      notes: { text: notes?.text ?? '', rev: notes?.rev ?? 0 },
+    }
+  })
+
+  // ---- the agent looks at a paper: any file as text (Word and PDF read here), and the earlier conversation
+  const readDir = path.join(cfg.dataDir, 'cache', 'read')
+  const reading = new Map<string, Promise<string>>()
+  /** a Word, OpenDocument or PDF file's text, read once for each content */
+  const blobText = (hash: string, kind: 'docx' | 'odt' | 'pdf') => {
+    const key = `${hash.replace(/[^0-9a-f]/gi, '')}.${kind}`
+    let p = reading.get(key)
+    if (!p) {
+      p = (async () => {
+        const file = path.join(readDir, key + '.txt')
+        const had = await readFile(file, 'utf8').catch(() => null)
+        if (had !== null) return had
+        const text = await tex.readableText(kind, await blobs.get(hash))
+        await mkdir(readDir, { recursive: true })
+        await writeFile(file, text)
+        return text
+      })().finally(() => reading.delete(key))
+      reading.set(key, p)
+    }
+    return p
+  }
+  /**
+   * The agent's tools for looking at a paper, run here so that a new kind of file needs no new
+   * agent: lines of any file (Word and OpenDocument shown as LaTeX, a PDF as its text, all
+   * read-only), where words occur, the outline, and the person's earlier conversation with the
+   * agent in this paper. A person's own agent names the paper (one they may read).
+   */
+  on('POST', '/v1/tasks/:taskId/look', async (ctx) => {
+    const { t } = await agentTask(ctx, ctx.params.taskId)
+    const body = (await ctx.body()) ?? {}
+    let docId: string
+    if (t.doc_id) docId = t.doc_id
+    else {
+      if (!t.created_by || typeof body.doc_id !== 'string') throw new HttpError(400, 'doc_id')
+      await paperFor(t.created_by, body.doc_id, 'view')
+      docId = body.doc_id
+    }
+    const { room } = await readyRoom(docId)
+    const files = listFiles(room.doc)
+    const texts: LookText[] = files.filter((f) => f.kind === 'text').map((f) => ({ path: f.path, text: fileById(room.doc, f.id)!.text!.toString() }))
+    const readable = async (f: (typeof files)[number]): Promise<LookText> => {
+      const kind = readableKind(f.path)!
+      return { path: f.path, text: await blobText(f.hash, kind), shown: kind === 'pdf' ? 'a PDF, as its text' : `a ${fileKindText(f.path)}, shown as LaTeX` }
+    }
+    let history: LookMessage[] | null = null
+    const results: string[] = []
+    for (const a of (Array.isArray(body.actions) ? body.actions : []).slice(0, 8)) {
+      const tool = String(a?.tool ?? '')
+      const p = String(a?.path ?? '')
+      const text = String(a?.text ?? '')
+      const from = Number(a?.from) || 0
+      const to = Number(a?.to) || 0
+      try {
+        if (tool === 'read') {
+          const f = files.find((x) => x.path === p) ?? files.find((x) => x.path.endsWith('/' + p))
+          if (!f || f.kind === 'text') results.push(readLines(texts, p, from, to))
+          else if (readableKind(f.path)) results.push(readLines([await readable(f)], f.path, from, to))
+          else results.push(`read ${f.path}: ${fileKindText(f.path, f.mime)}, ${sizeText(f.bytes)}; it cannot be read as text`)
+        } else if (tool === 'search') {
+          // Word and PDF files too (read once, then kept)
+          const more: LookText[] = []
+          for (const f of files.filter((x) => x.kind === 'blob' && readableKind(x.path) && (!p || x.path === p)).slice(0, 20)) {
+            const r = await readable(f).catch(() => null)
+            if (r) more.push(r)
+          }
+          results.push(searchText([...texts, ...more], text, p))
+        } else if (tool === 'outline') results.push(outlineText(texts))
+        else if (tool === 'history') {
+          history ??= t.created_by ? (await paperHistory(docId, t.created_by, String(t.params.lang ?? 'en'), t.doc_id ? t : null)).history : []
+          results.push(historyLook(history, text, from, to))
+        } else results.push(`${tool}: no such tool`)
+      } catch (err) {
+        results.push(`${tool} ${p}: failed: ${String((err as Error)?.message ?? err).slice(0, 300)}`)
+      }
+    }
+    return { results }
+  })
+
+  // ---- the agent's notes on a paper, one set for each person: kept between requests, seen and edited by that person
+  const NOTES_MAX = 4000
+  const notesView = (n: PaperNotes) => ({ rev: n.rev, text: n.text, by: n.by, task_id: n.task_id, created_at: n.created_at })
+  /** The agent's new notes, as it finishes a request (unless the person changed them meanwhile). */
+  on('POST', '/v1/tasks/:taskId/notes', async (ctx) => {
+    const t = paper((await agentTask(ctx, ctx.params.taskId)).t)
+    const body = (await ctx.body()) ?? {}
+    if (!t.created_by) return { saved: false, reason: 'no_owner' }
+    const text = String(body.text ?? '').trim().slice(0, NOTES_MAX)
+    const cur = (await store.listNotes(t.doc_id, t.created_by, 1))[0]
+    if (text === (cur?.text ?? '')) return { saved: false, reason: 'same' }
+    const n = await store.addNotes({ doc_id: t.doc_id, user_id: t.created_by, text, by: 'agent', task_id: t.id }, Number(body.base_rev) || 0)
+    if (!n) return { saved: false, reason: 'changed' }
+    log('notes saved', { doc: t.doc_id, task: t.id, rev: n.rev, chars: text.length })
+    return { saved: true, rev: n.rev }
+  })
+  /** A person's notes on this paper (the agent's), with their earlier revisions. */
+  on('GET', '/v1/docs/:docId/notes', async (ctx) => {
+    const u = (await onDoc(ctx, ctx.params.docId, 'view')).u!
+    const versions = await store.listNotes(ctx.params.docId, u.uid, 30)
+    return { notes: versions[0] ? notesView(versions[0]) : null, versions: versions.map(notesView) }
+  })
+  /** The person edits their notes, or restores an earlier revision (as a new one). */
+  on('POST', '/v1/docs/:docId/notes', async (ctx) => {
+    const u = (await onDoc(ctx, ctx.params.docId, 'view')).u!
+    const body = (await ctx.body()) ?? {}
+    const text = String(body.text ?? '').trim()
+    if (text.length > NOTES_MAX) throw new HttpError(400, L('笔记最多 {0} 个字符', NOTES_MAX))
+    const n = await store.addNotes({ doc_id: ctx.params.docId, user_id: u.uid, text, by: 'person', task_id: null }, Number(body.base_rev) || 0)
+    if (!n) throw new HttpError(409, L('笔记刚刚被 agent 更新过，请重新打开再改'))
+    const versions = await store.listNotes(ctx.params.docId, u.uid, 30)
+    return { notes: notesView(n), versions: versions.map(notesView) }
   })
 
   /** Preferences the agent learned from what the requester said: kept for all their papers. */
@@ -3138,7 +3278,7 @@ export function createApp(store: Store, cfg: AppConfig) {
   async function saidTo(t: Task) {
     if (!t.created_by) return []
     const all = t.doc_id ? await store.listChat(t.doc_id, t.created_by, 400) : await store.listHome(t.created_by, 400)
-    return all.filter((m) => m.role === 'user' && m.task_id === t.id).map((m) => ({ id: m.id, text: m.text, at: m.created_at }))
+    return all.filter((m) => m.role === 'user' && m.task_id === t.id).map((m) => ({ id: m.id, text: m.text + attachedText((m.data as ChatMessage['data'])?.attachments), at: m.created_at }))
   }
   /** What the requester said that the task has not heard yet; heard from now on. */
   on('GET', '/v1/tasks/:taskId/inbox', async (ctx) => {

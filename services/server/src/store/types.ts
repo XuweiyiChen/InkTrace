@@ -216,6 +216,8 @@ export interface ChatData {
   plan?: DecisionPlan
   /** a request a person's own agent made here for them (the task it came from) */
   from_home?: string
+  /** files a person put in the project from the chat box with this message (their paths) */
+  attachments?: string[]
 }
 
 /** A person's conversation with their own agent, the one for all their papers. */
@@ -240,6 +242,21 @@ export interface Memory {
   source: 'said' | 'learned'
   /** the project it came from, if any */
   doc_id: string | null
+  created_at: string
+}
+
+/**
+ * The agent's notes on a paper for one person: what it learned about the paper and its files
+ * (decisions, constraints, work in progress), kept between requests. Each change is a new
+ * revision; the person sees, edits and restores them.
+ */
+export interface PaperNotes {
+  doc_id: string
+  user_id: string
+  rev: number
+  text: string
+  by: 'agent' | 'person'
+  task_id: string | null
   created_at: string
 }
 
@@ -479,6 +496,11 @@ export interface Store {
   listMemories(userId: string): Promise<Memory[]>
   addMemory(m: Omit<Memory, 'created_at'>): Promise<Memory>
   deleteMemory(userId: string, id: string): Promise<void>
+
+  /** a person's notes on a paper (the agent's), newest revision first */
+  listNotes(docId: string, userId: string, limit?: number): Promise<PaperNotes[]>
+  /** a new revision, if the newest is still `baseRev` (0: none yet); null when someone changed them meanwhile */
+  addNotes(n: Omit<PaperNotes, 'rev' | 'created_at'>, baseRev: number): Promise<PaperNotes | null>
 
   addUserKey(k: Omit<UserKey, 'created_at'>): Promise<UserKeyView>
   listUserKeys(userId: string): Promise<UserKeyView[]>
