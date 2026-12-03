@@ -103,7 +103,8 @@ export function ago(iso: string | number) {
 }
 
 let toastRoot: HTMLElement | null = null
-export function toast(message: string, kind: 'info' | 'err' = 'info', ms = 4200) {
+/** A short message in the corner for `ms`; the function it returns takes it away sooner. */
+export function toast(message: string, kind: 'info' | 'err' = 'info', ms = 4200): () => void {
   if (!toastRoot) {
     toastRoot = document.createElement('div')
     toastRoot.className = 'toasts'
@@ -114,7 +115,9 @@ export function toast(message: string, kind: 'info' | 'err' = 'info', ms = 4200)
   el.className = 'toast' + (kind === 'err' ? ' err' : '')
   el.textContent = message
   toastRoot.appendChild(el)
-  setTimeout(() => el.remove(), ms)
+  const close = () => el.remove()
+  setTimeout(close, ms)
+  return close
 }
 
 const openModals = new Set<() => void>()

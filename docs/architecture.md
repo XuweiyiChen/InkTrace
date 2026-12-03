@@ -94,6 +94,8 @@ The server writes the project to a build folder and runs `latexmk` inside **bubb
 - **The folder:** InkTrace counts which folder the main file's `\input`, `\documentclass`, `\bibliography` and graphics paths resolve from (the project root, or the main file's own folder), runs there, and searches the other one too.
 - **Fonts and caches.** LuaTeX reads a shared font index from the TeX tree, built by `scripts/setup-tex.sh`, and writes its per-run cache into the job folder.
 
+**Tagged documents.** When the main file's `\DocumentMetadata` turns on tagging (a PDF that screen readers can follow), a compile while editing is a draft: latexmk runs TeX with `-pretex` code that adds `tagging=off` as the last metadata key, which wins. The pages look the same and each pass is about a third faster. The PDF a person downloads is compiled with tagging, in a folder of its own, so neither undoes the other's `.aux` files.
+
 Results are cached by the content of the project, and one document compiles at a time. Each PDF keeps its SyncTeX file next to it, so a point on a page leads back to a file and line: the server runs `synctex edit` in the same sandbox and maps the path back into the project.
 
 ### Fast preview

@@ -55,7 +55,7 @@ import { PROVIDERS, effortsOf, keyVendor, listKeyModels, type KeyProvider, type 
 import { BlobStore, mimeOf } from './blobs'
 import { GitHubError, authorizeUrl, deviceStart, devicePoll, gitBlobSha, github, repoName, webExchange, type GitHub, type RepoInfo } from './github'
 import { Rooms, type Room } from './room'
-import { TexToolchain, type CompileResult, type FigureBuild, type PreviewResult } from './tex'
+import { TAGGED, TexToolchain, type CompileResult, type FigureBuild, type PreviewResult } from './tex'
 import { texLang } from './texlang'
 import { type Intent, asksForHelp, parseIntent } from './intent'
 import { L, LocalMsg, MsgError, render, requestLang } from './i18n'
@@ -980,8 +980,10 @@ export function createApp(store: Store, cfg: AppConfig) {
       ms: r.ms,
       engine: r.engine ?? null,
       cached: !!r.cached,
-      pdf_url: r.pdf ? `/v1/docs/${docId}/pdf/${encodeURIComponent(r.hash)}` : null,
+      pdf_url: r.pdf ? `/v1/docs/${docId}/pdf/${encodeURIComponent(r.hash)}${r.tagged ? '?tagged=1' : ''}` : null,
       pdf_bytes: r.pdfBytes,
+      // the document asks for tagging, and this PDF is the quicker one without it
+      ...(r.draft ? { draft: true } : {}),
       issues: r.issues.map((i) => (i.i18n ? { ...i, message: render(i.i18n, lang) } : i)),
       errors: r.issues.filter((i) => i.level === 'error').length,
       warnings: r.issues.filter((i) => i.level === 'warning').length,
@@ -1574,19 +1576,21 @@ export function createApp(store: Store, cfg: AppConfig) {
     const { doc, room } = await readyRoom(ctx.params.docId)
     const failed = await syncFigures(room, u!.uid).catch((err) => (log('figures failed', { docId: doc.id, err: String(err?.message ?? err) }), []))
     const snap = snapshot(room.doc)
+    // ?tagged=1: the PDF to take away (a document that asks for tagging otherwise compiles without it)
+    const tagged = ctx.query.get('tagged') === '1'
     // ?preview=1: the changed pages first (LuaTeX, about a second), the full compile goes on behind it
-    if (ctx.query.get('preview') === '1' && !failed.length) {
+    if (ctx.query.get('preview') === '1' && !tagged && !failed.length) {
       const p = await tex.quick(doc.id, snap).catch((err) => (log('preview failed', { docId: doc.id, err: String(err?.message ?? err) }), null))
       if (p) {
         void tex.compile(doc.id, snap, blobs).catch((err) => log('compile failed', { docId: doc.id, err: String(err?.message ?? err) }))
         return { preview: previewView(doc.id, p), revision: room.seq }
       }
     }
-    const job = tex.compile(doc.id, snap, blobs)
+    const job = tex.compile(doc.id, snap, blobs, { tagged })
     const wait = waitParam(ctx)
     if (!wait) return { compile: withFigures(compileView(doc.id, await job, ctx.lang)!, failed, ctx.lang), revision: room.seq }
     const hash = snapshotHash(snap)
-    const key = doc.id + ':' + hash
+    const key = doc.id + (tagged ? TAGGED : '') + ':' + hash
     const result = job.catch((err: unknown) => (err instanceof Error ? err : new Error(String(err))))
     compileJobs.set(key, { result, failed })
     void result.then(() => setTimeout(() => compileJobs.get(key)?.result === result && compileJobs.delete(key), 120_000).unref())
@@ -1600,7 +1604,7 @@ export function createApp(store: Store, cfg: AppConfig) {
   on('GET', '/v1/docs/:docId/compile', async (ctx) => {
     const { doc } = await onDoc(ctx, ctx.params.docId, 'view')
     const hash = ctx.query.get('hash')
-    const job = hash ? compileJobs.get(doc.id + ':' + hash) : undefined
+    const job = hash ? compileJobs.get(doc.id + (ctx.query.get('tagged') === '1' ? TAGGED : '') + ':' + hash) : undefined
     const wait = waitParam(ctx)
     if (job && wait) {
       const r = await within(job.result, wait)
@@ -1639,8 +1643,10 @@ export function createApp(store: Store, cfg: AppConfig) {
 
   on('GET', '/v1/docs/:docId/pdf/:hash', async (ctx): Promise<FileReply> => {
     const { doc } = await onDoc(ctx, ctx.params.docId, 'view', { query: true })
-    const r = tex.lastResult(doc.id)
-    const want = path.join(cfg.dataDir, 'pdf', doc.id, ctx.params.hash.replace(/[^0-9a-z]/gi, '') + '.pdf')
+    // ?tagged=1: from the tagged builds of a document that drafts while editing
+    const id = doc.id + (ctx.query.get('tagged') === '1' ? TAGGED : '')
+    const r = tex.lastResult(id)
+    const want = path.join(cfg.dataDir, 'pdf', id, ctx.params.hash.replace(/[^0-9a-z]/gi, '') + '.pdf')
     const file = r?.pdf === want || existsSync(want) ? want : null
     if (!file) throw new HttpError(404, L('这个版本的 PDF 已经不在了，请重新编译'))
     return { __file: { path: file, name: `${doc.title}.pdf`, type: 'application/pdf', inline: ctx.query.get('download') !== '1' } }
@@ -1650,7 +1656,7 @@ export function createApp(store: Store, cfg: AppConfig) {
     await onDoc(ctx, ctx.params.docId, 'view', { query: true })
     const { doc, room } = await readyRoom(ctx.params.docId)
     await syncFigures(room, null).catch(() => [])
-    const r = await tex.compile(doc.id, snapshot(room.doc), blobs)
+    const r = await tex.compile(doc.id, snapshot(room.doc), blobs, { tagged: true })
     if (!r.pdf) throw new HttpError(422, L('编译没有生成 PDF：') + (r.issues.find((i) => i.level === 'error')?.message ?? ''))
     return { __file: { path: r.pdf, name: `${doc.title}.pdf`, type: 'application/pdf' } }
   })

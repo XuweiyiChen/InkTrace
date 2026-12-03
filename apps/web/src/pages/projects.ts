@@ -5,6 +5,7 @@ import { tr } from '../i18n'
 import { deleteProjectDialog, shareDialog } from '../share'
 import { githubImportDialog } from '../github'
 import { mountHome } from '../home'
+import { downloadPdf } from '../download'
 
 interface Project {
   id: string
@@ -100,7 +101,7 @@ export async function renderProjects(mount: HTMLElement, go: (path: string) => v
           <td><span class="chip role-${esc(p.role ?? '')}">${esc(ROLE_LABEL[p.role ?? ''] ?? '—')}</span></td>
           <td class="muted" title="${esc(new Date(p.updated_at).toLocaleString())}">${esc(ago(p.updated_at))}</td>
           <td><div class="row-actions">
-            ${doc ? `<a class="btn ghost sm" href="${esc(withToken(`/v1/docs/${doc}/export/pdf`))}" download title="${tr('下载 PDF')}">PDF</a>
+            ${doc ? `<a class="btn ghost sm" href="${esc(withToken(`/v1/docs/${doc}/export/pdf`))}" download data-pdf="${esc(doc)}" title="${tr('下载 PDF')}">PDF</a>
             <a class="btn ghost sm" href="${esc(withToken(`/v1/docs/${doc}/export/docx`))}" download title="${tr('下载 Word（由 LaTeX 转换）')}">DOCX</a>
             <a class="btn ghost sm" href="${esc(withToken(`/v1/docs/${doc}/export/zip`))}" download title="${tr('下载 LaTeX 源码')}">${icon('download')}</a>` : ''}
             <button class="btn sm" data-go="/project/${esc(p.id)}">${tr('打开')}</button>
@@ -223,6 +224,11 @@ export async function renderProjects(mount: HTMLElement, go: (path: string) => v
     if (nav) {
       e.preventDefault()
       return go(nav.dataset.go!)
+    }
+    const pdf = t.closest<HTMLElement>('[data-pdf]')
+    if (pdf) {
+      e.preventDefault()
+      return void downloadPdf(pdf.dataset.pdf!)
     }
     const nw = t.closest<HTMLElement>('[data-new]')
     if (nw) {

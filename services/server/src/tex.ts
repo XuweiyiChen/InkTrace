@@ -86,6 +86,10 @@ export interface CompileResult {
   timedOut?: boolean
   /** a fingerprint of every page (fast preview: LuaTeX documents) */
   pages?: string[]
+  /** the document asks for tagging, and this PDF was made without it (while editing) */
+  draft?: boolean
+  /** the tagged PDF of such a document (built in a folder of its own) */
+  tagged?: boolean
 }
 
 /**
@@ -218,6 +222,32 @@ const ENGINE_FLAG: Record<Compiler, string> = { xelatex: '-xelatex', pdflatex: '
 const CAP = 1024 * 1024
 /** a compile may run for this long by default (INKTRACE_COMPILE_TIMEOUT): a tagged LuaLaTeX paper takes a few passes of a minute each */
 const COMPILE_TIMEOUT_MS = 480_000
+
+/**
+ * Tagging (`\DocumentMetadata{tagging=on}`: a PDF that screen readers can follow) makes each TeX
+ * pass a third slower or more. While someone edits, such a document compiles as a draft without
+ * it; the PDF they take away is tagged. Whether the main file asks for tagging:
+ */
+export function asksForTagging(mainText: string): boolean {
+  const text = mainText.replace(/(^|[^\\])%.*$/gm, '$1')
+  const at = text.search(/\\DocumentMetadata\s*\{/)
+  if (at < 0) return false
+  const open = text.indexOf('{', at)
+  let end = open
+  for (let depth = 0; end < text.length; end++) {
+    if (text[end] === '{') depth++
+    else if (text[end] === '}' && --depth === 0) break
+  }
+  const keys = text.slice(open + 1, end)
+  return /\btagging\s*=\s*\{?\s*(on|draft)\b|\btagging-setup\b|\btestphase\s*=\s*(\{[^}]*|[^,]*)\b(latest|tagpdf|phase-)/.test(keys)
+}
+
+/** TeX run before a draft's main file: its \DocumentMetadata gets `tagging=off` last, and the last key wins */
+const DRAFT_PRETEX = '\\let\\InkTraceDocumentMetadata\\DocumentMetadata\\def\\DocumentMetadata#1{\\InkTraceDocumentMetadata{#1,tagging=off}}'
+/** the tagged builds of such a document live next to its own, under this suffix */
+export const TAGGED = '.tagged'
+/** fast: may keep fast-preview snapshots; draft: tagging off; tagged: the tagged build of a document that drafts */
+type BuildKind = { fast: boolean; draft?: boolean; tagged?: boolean }
 
 export class TexToolchain {
   private running = 0
@@ -432,9 +462,18 @@ export class TexToolchain {
    * Compile a snapshot. Same hash as the last result: returned from cache.
    * One compile per document at a time; callers asking for the same hash
    * share the running compile.
+   *
+   * `fast: false`: no fast-preview snapshots for this one (the agent's trial copies keep no session).
+   * A document that asks for tagging compiles as a draft without it, unless `tagged`: a PDF to
+   * take away, built in a folder of its own so neither undoes the other's files.
    */
-  /** `fast: false`: no fast-preview snapshots for this one (the agent's trial copies keep no session) */
-  async compile(docId: string, snap: Snapshot, blobs: BlobStore, opts: { fast?: boolean } = {}): Promise<CompileResult> {
+  async compile(docId: string, snap: Snapshot, blobs: BlobStore, opts: { fast?: boolean; tagged?: boolean } = {}): Promise<CompileResult> {
+    if (!asksForTagging(snap.texts.find((t) => t.path === snap.main)?.text ?? '')) return this.build(docId, snap, blobs, { fast: opts.fast !== false })
+    if (opts.tagged) return this.build(docId + TAGGED, snap, blobs, { fast: false, tagged: true })
+    return this.build(docId, snap, blobs, { fast: opts.fast !== false, draft: true })
+  }
+
+  private async build(docId: string, snap: Snapshot, blobs: BlobStore, how: BuildKind): Promise<CompileResult> {
     const hash = snapshotHash(snap)
     const last = this.last.get(docId)
     if (last && last.hash === hash && existsSync(last.pdf ?? '')) return { ...last, cached: true }
@@ -445,11 +484,11 @@ export class TexToolchain {
       await cur.promise.catch(() => {})
       // a newer version came in while this one waited: compile that one (once) instead
       const want = this.wanted.get(docId)
-      if (want && want.hash !== hash) return this.compile(docId, want.snap, want.blobs, opts)
-      return this.compile(docId, snap, blobs, opts)
+      if (want && want.hash !== hash) return this.build(docId, want.snap, want.blobs, how)
+      return this.build(docId, snap, blobs, how)
     }
     this.wanted.delete(docId)
-    const promise = this.slot(() => this.doCompile(docId, snap, blobs, hash, opts.fast !== false))
+    const promise = this.slot(() => this.doCompile(docId, snap, blobs, hash, how))
     this.byDoc.set(docId, { hash, promise })
     try {
       const res = await promise
@@ -460,7 +499,7 @@ export class TexToolchain {
     }
   }
 
-  private async doCompile(docId: string, snap: Snapshot, blobs: BlobStore, hash: string, mayFast = true): Promise<CompileResult> {
+  private async doCompile(docId: string, snap: Snapshot, blobs: BlobStore, hash: string, how: BuildKind): Promise<CompileResult> {
     const at = new Date().toISOString()
     const fail = (m: LocalMsg): CompileResult => ({ ok: false, hash, pdf: null, pdfBytes: 0, log: String(m), issues: [{ level: 'error', file: null, line: null, message: String(m), i18n: m.toJSON() }], ms: 0, at })
     if (!snap.main) return fail(L('没有找到主文件（需要一个含 \\documentclass 的 .tex 文件）'))
@@ -470,7 +509,8 @@ export class TexToolchain {
     const root = path.join(this.cfg.dataDir, 'build', docId)
     // fast preview: two build folders in turn, so this compile never writes where the snapshots
     // of the last one read from; the files TeX wrote last time come along
-    const fast = mayFast && this.fast && eng.compiler === 'lualatex'
+    const fast = how.fast && this.fast && eng.compiler === 'lualatex'
+    const draft = !!how.draft
     const live = this.sessions.get(docId)
     const slot = fast ? (live?.slot === '.slot-a' ? '.slot-b' : '.slot-a') : ''
     const jobDir = slot ? path.join(root, slot) : root
@@ -494,10 +534,11 @@ export class TexToolchain {
       await rm(path.join(jobDir, '.inktrace'), { recursive: true, force: true })
       await mkdir(ctl, { recursive: true })
     }
-    const engineCmd = fast ? [`-${eng.compiler}=${program} --lua="${this.snapLua}" %O %S`] : dev ? [`-${eng.compiler}=${program} %O %S`] : []
+    // %P: a draft's TeX code first, then the main file (%S alone otherwise)
+    const engineCmd = fast || dev || draft ? [`-${eng.compiler}=${program}${fast ? ` --lua="${this.snapLua}"` : ''} %O ${draft ? '%P' : '%S'}`] : []
     const r = await this.run(
       latexmk,
-      [ENGINE_FLAG[eng.compiler], ...engineCmd, '-norc', '-f', '-g', '-interaction=nonstopmode', '-file-line-error', '-synctex=1', '-no-shell-escape', path.posix.relative(cwdRel || '.', snap.main)],
+      [ENGINE_FLAG[eng.compiler], ...engineCmd, ...(draft ? ['-pretex=' + DRAFT_PRETEX] : []), '-norc', '-f', '-g', '-interaction=nonstopmode', '-file-line-error', '-synctex=1', '-no-shell-escape', path.posix.relative(cwdRel || '.', snap.main)],
       {
         jobDir,
         cwd,
@@ -542,7 +583,20 @@ export class TexToolchain {
       const m = L('编译没有生成 PDF')
       issues.unshift(tail ? { level: 'error', file: null, line: null, message: tail } : { level: 'error', file: null, line: null, message: String(m), i18n: m.toJSON() })
     }
-    const res: CompileResult = { ok: !!pdf && !issues.some((i) => i.level === 'error'), hash, pdf, pdfBytes, log: log.slice(-200_000), issues, ms: r.ms, at, engine: program, ...(r.timedOut ? { timedOut: true } : {}) }
+    const res: CompileResult = {
+      ok: !!pdf && !issues.some((i) => i.level === 'error'),
+      hash,
+      pdf,
+      pdfBytes,
+      log: log.slice(-200_000),
+      issues,
+      ms: r.ms,
+      at,
+      engine: program,
+      ...(r.timedOut ? { timedOut: true } : {}),
+      ...(draft ? { draft: true } : {}),
+      ...(how.tagged ? { tagged: true } : {}),
+    }
     if (fast) {
       // the run's snapshots become this document's: the next change is typeset from them
       const pages = parsePages(await readFile(path.join(ctl, 'pages'), 'utf8').catch(() => ''))
@@ -576,6 +630,8 @@ export class TexToolchain {
     this.cfg.log('compile', {
       docId,
       engine: program,
+      ...(draft ? { draft: true } : {}),
+      ...(how.tagged ? { tagged: true } : {}),
       ok: res.ok,
       ms: r.ms,
       // TeX passes, and each step latexmk took with what made it run (a changed .aux, a missing .bbl ...)

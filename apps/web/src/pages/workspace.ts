@@ -35,6 +35,7 @@ import { api, auth, uploadFile, withToken, wsBase, ApiError } from '../api'
 import { createEditor, type AuthorMark } from '../editor'
 import { createReview, type ProposalView } from '../review'
 import { renderMarkdown } from '../markdown'
+import { downloadPdf } from '../download'
 import { createPdfReview } from '../pdfreview'
 import { memoryDialog } from '../memory'
 import { myModelsDialog } from '../mymodels'
@@ -146,6 +147,8 @@ interface CompileView {
   warnings: number
   /** fast preview (LuaTeX): a fingerprint per page */
   pages?: string[]
+  /** the document asks for tagging, and this PDF is the quicker one without it */
+  draft?: boolean
 }
 /** Fast preview: the pages a change touched, typeset from snapshots, on top of the PDF of compile `base`. */
 interface PreviewView {
@@ -255,7 +258,7 @@ export async function renderWorkspace(mount: HTMLElement, projectId: string, doc
       <button class="btn ghost" id="share">${icon('share')}<span>${tr('分享')}</span></button>
       <div class="dd"><button class="btn ghost" id="dl">${icon('download')}<span>${tr('下载')}</span>${icon('chevron')}</button>
         <div class="menu" id="dl-menu" hidden>
-          <a href="${esc(withToken(`/v1/docs/${docId}/export/pdf`))}" download>${icon('file')}<span><span class="m-t">PDF</span><span class="m-d">${tr('编译当前源稿')}</span></span></a>
+          <a href="${esc(withToken(`/v1/docs/${docId}/export/pdf`))}" download data-pdf>${icon('file')}<span><span class="m-t">PDF</span><span class="m-d">${tr('编译当前源稿')}</span></span></a>
           <a href="${esc(withToken(`/v1/docs/${docId}/export/docx`))}" download>${icon('file')}<span><span class="m-t">Word (DOCX)</span><span class="m-d">${tr('由 LaTeX 转换{0}', doc.source_name?.toLowerCase().endsWith('.docx') ? tr('，沿用原 Word 的样式') : '')}</span></span></a>
           <a href="${esc(withToken(`/v1/docs/${docId}/export/zip`))}" download>${icon('folder')}<span><span class="m-t">${tr('源码（ZIP）')}</span><span class="m-d">${tr('可在本地或 Overleaf 编译')}</span></span></a>
           ${doc.source_name ? `<a href="${esc(withToken(`/v1/docs/${docId}/source`))}" download>${icon('upload')}<span><span class="m-t">${tr('导入原件')}</span><span class="m-d">${esc(doc.source_name)}</span></span></a>` : ''}
@@ -480,6 +483,12 @@ export async function renderWorkspace(mount: HTMLElement, projectId: string, doc
   if (rightPref === '0' || (rightPref === null && matchMedia('(max-width: 1400px)').matches)) body.classList.add('no-right')
   paintSides()
   $('#dl').onclick = (e) => (e.stopPropagation(), toggleMenu($('#dl-menu')))
+  // the PDF to take away: tagged, when the document asks for it (the one on screen may be a draft)
+  $('#dl-menu [data-pdf]').onclick = (e) => {
+    e.preventDefault()
+    $('#dl-menu').hidden = true
+    void downloadPdf(docId)
+  }
   $('#compile-more').onclick = (e) => (e.stopPropagation(), paintCompileMenu(), toggleMenu($('#compile-menu')))
   $('#share').onclick = () => membersDialog()
   const paintGh = (st: { link: { repo: string; conflicts: unknown[] } | null; local_changes?: number; remote_moved?: boolean }) => {
@@ -1591,7 +1600,8 @@ export async function renderWorkspace(mount: HTMLElement, projectId: string, doc
     if (c.ok) status('ok', `${icon('check')}${tr('已编译')}`)
     else if (c.pdf_url) status('warn', `${icon('alert')}${tr('{0} 个错误', c.errors)}`)
     else status('red', `${icon('alert')}${tr('编译失败')}`)
-    $('#c-meta').textContent = `${c.engine ? c.engine + ' · ' : ''}${c.cached ? tr('无变化') : tr('{0} 秒', (c.ms / 1000).toFixed(1))}${c.pdf_bytes ? ' · ' + Math.max(1, Math.round(c.pdf_bytes / 1024)) + ' KB' : ''}`
+    $('#c-meta').textContent = `${c.engine ? c.engine + ' · ' : ''}${c.draft ? tr('草稿') + ' · ' : ''}${c.cached ? tr('无变化') : tr('{0} 秒', (c.ms / 1000).toFixed(1))}${c.pdf_bytes ? ' · ' + Math.max(1, Math.round(c.pdf_bytes / 1024)) + ' KB' : ''}`
+    $('#c-meta').title = c.draft ? tr('这篇文档要加无障碍标签。编辑时先编不带标签的草稿，快得多；下载 PDF 时再生成带标签的完整版本。') : ''
     const n = c.errors + c.warnings
     const cnt = $('#issues-count')
     cnt.hidden = !n
