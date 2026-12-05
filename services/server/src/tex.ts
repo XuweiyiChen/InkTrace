@@ -18,7 +18,7 @@ import { texLang, docxLanguage, strikePackages } from './texlang'
 import { compileDir, engineFor, isTextPath, normalizePath, snapshotHash, type Compiler, type Snapshot } from '@inktrace/document-core'
 import type { BlobStore } from './blobs'
 import { L, LocalMsg, MsgError } from './i18n'
-import { BID_FIELDS, BID_INFO, BID_PRICES, BID_REQUIREMENTS, fieldsTex, parseJson, readInfo, readPrices, readRequirements } from '@inktrace/document-core'
+import { BID_FIELDS, BID_INFO, BID_PRICES, BID_REQUIREMENTS, bidForWord, fieldsTex, outsideVerb, parseJson, readInfo, readPrices, readRequirements } from '@inktrace/document-core'
 import type { Msg } from '@inktrace/i18n'
 
 export interface TexConfig {
@@ -1076,26 +1076,33 @@ export class TexToolchain {
     try {
       const labels = auxLabels(opts.aux ?? '')
       const word = { ...snap, texts: snap.texts.map((t) => ({ ...t })) }
-      // a bid's commands, with the pages written in
-      const info = word.texts.find((t) => t.path === BID_INFO)
-      const generated = word.texts.find((t) => t.path === BID_FIELDS)
-      if (info && generated) {
-        const text = (p: string) => word.texts.find((t) => t.path === p)?.text
-        const pages = (id: string) => {
-          const a = labels.get('req:' + id)?.page
-          const b = labels.get('req:' + id + '-end')?.page
-          return a ? (b && b !== a ? `P${a}–${b}` : `P${a}`) : '/'
-        }
-        generated.text = fieldsTex(readInfo(parseJson(info.text).value), text(BID_PRICES) === undefined ? null : readPrices(parseJson(text(BID_PRICES)).value), text(BID_REQUIREMENTS) === undefined ? null : readRequirements(parseJson(text(BID_REQUIREMENTS)).value), { word: true, pages })
+      // a bid: pandoc cannot expand its commands, so each volume gets them written out, with the pages
+      const text = (p: string) => word.texts.find((t) => t.path === p)?.text
+      const info = text(BID_INFO)
+      const data = info === undefined ? null : {
+        info: readInfo(parseJson(info).value),
+        prices: text(BID_PRICES) === undefined ? null : readPrices(parseJson(text(BID_PRICES)!).value),
+        reqs: text(BID_REQUIREMENTS) === undefined ? null : readRequirements(parseJson(text(BID_REQUIREMENTS)!).value),
+      }
+      // (a bid/fields.tex of the project's own is left to pandoc)
+      const own = text(BID_FIELDS)
+      const bid = data && (own === undefined || own === fieldsTex(data.info, data.prices, data.reqs)) ? data : null
+      const pages = (id: string) => {
+        const a = labels.get('req:' + id)?.page
+        const b = labels.get('req:' + id + '-end')?.page
+        return a ? (b && b !== a ? `P${a}–${b}` : `P${a}`) : '/'
       }
       const pdfs = new Set<string>()
       for (const t of word.texts) {
         if (!/\.tex$/i.test(t.path)) continue
-        t.text = t.text
-          .replace(/\\pageref\*?\{([^}]+)\}/g, (m, k) => labels.get(k)?.page ?? m)
-          .replace(/\\(?:auto|c|C)?ref\*?\{([^}]+)\}/g, (m, k) => labels.get(k)?.num ?? m)
-          .replace(/\\(?:BidMaterial|includepdf)(?:\[[^\]]*\])?\{([^}]+\.pdf)\}/gi, (_m, p) => (pdfs.add(p), `\\INKPDFPAGES{${p}}`))
-          .replace(/\\BidMaterial\{([^}]+)\}/g, '\\includegraphics[width=\\linewidth]{$1}')
+        if (bid && t.path !== BID_FIELDS) t.text = bidForWord(t.text, bid.info, bid.prices, bid.reqs, pages)
+        t.text = outsideVerb(t.text, (s) =>
+          s
+            .replace(/\\pageref\*?\{([^}]+)\}/g, (m, k) => labels.get(k)?.page ?? m)
+            .replace(/\\(?:auto|c|C)?ref\*?\{([^}]+)\}/g, (m, k) => labels.get(k)?.num ?? m)
+            .replace(/\\(?:BidMaterial|includepdf)(?:\[[^\]]*\])?\{([^}]+\.pdf)\}/gi, (_m, p) => (pdfs.add(p), `\\INKPDFPAGES{${p}}`))
+            .replace(/\\BidMaterial\{([^}]+)\}/g, '\\includegraphics[width=\\linewidth]{$1}'),
+        )
       }
       // simple signatures and seals, before the document's own definitions
       const main = word.texts.find((t) => t.path === snap.main)

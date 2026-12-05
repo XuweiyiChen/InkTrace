@@ -277,13 +277,11 @@ export function cnDate(s: string) {
 }
 const short = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + '…' : s)
 
-/** bid/fields.tex: \input it in each volume's preamble. */
 /**
- * For Word (`word`): the pages where each requirement is answered are written in (`pages`, from a
- * typeset run), and the commands are kept simple enough for pandoc.
+ * bid/fields.tex: \input it in each volume's preamble. With `pages`, the scoring index has the
+ * pages written in (from a typeset run) instead of \BidPages.
  */
 export interface FieldsOptions {
-  word?: boolean
   pages?: (id: string) => string
 }
 export function fieldsTex(info: BidInfo, prices: BidPrices | null, reqs: BidRequirements | null, opts: FieldsOptions = {}): string {
@@ -331,66 +329,157 @@ export function fieldsTex(info: BidInfo, prices: BidPrices | null, reqs: BidRequ
     `\\newcommand\\BidMaterial[1]{\\IfFileExists{#1}{\\BidMaterialAny{#1}}{\\textbf{${w.missing}\\detokenize{#1}${w.missingEnd}}}}`,
   )
 
+  const t = bidTables(info, prices, reqs, opts.pages)
+  const wrap = (env: string, size: string, sep: string) => `{\\begingroup\\${size}\\setlength\\tabcolsep{${sep}}\n${env}\\endgroup}`
+  if (prices && t.total !== null) {
+    L.push(`\\newcommand\\BidTotal{${t.total}}`, `\\newcommand\\BidTotalUpper{${t.totalUpper}}`, `\\newcommand\\BidTaxRate{${t.taxRate}}`)
+    L.push('\\newcommand\\BidPriceTable' + wrap(t.priceTable!, 'footnotesize', '2.5pt'), '\\newcommand\\BidPriceDetail' + wrap(t.priceDetail!, 'footnotesize', '2.5pt'))
+  }
+  if (reqs) {
+    L.push(
+      '% 评分索引表: the scoring items, the bidder\'s own score, and where each is answered',
+      '\\newcommand\\BidScoreIndex' + wrap(t.scoreIndex!, 'small', '3pt'),
+      '% 偏离表 / 点对点应答: \\BidResponses{mandatory} (the ▲ terms), \\BidResponses{all} (every term with an answer)',
+      '\\newcommand\\BidResponsesmandatory' + wrap(t.responsesMandatory!, 'small', '3pt'),
+      '\\newcommand\\BidResponsesall' + wrap(t.responsesAll!, 'small', '3pt'),
+      '\\newcommand\\BidResponses[1]{\\csname BidResponses#1\\endcsname}',
+    )
+  }
+  return L.join('\n') + '\n'
+}
+
+/**
+ * The tables made from the data, each a longtable environment: the 开标一览表, the 报价明细表,
+ * the scoring index (with `pages`, the pages written in; otherwise \BidPages), the response tables.
+ */
+export function bidTables(info: BidInfo, prices: BidPrices | null, reqs: BidRequirements | null, pages?: (id: string) => string) {
+  const e = texEscape
+  const w = WORDS[info.lang ?? 'zh']
+  const en = info.lang === 'en'
+  const out = {
+    total: null as string | null,
+    totalUpper: '',
+    taxRate: '',
+    priceTable: null as string | null,
+    priceDetail: null as string | null,
+    scoreIndex: null as string | null,
+    responsesMandatory: null as string | null,
+    responsesAll: null as string | null,
+  }
   if (prices) {
     const total = priceTotal(prices)
     const weighted = prices.items.some((it) => it.weight)
-    L.push(`\\newcommand\\BidTotal{${e(money(total, prices.currency))}}`, `\\newcommand\\BidTotalUpper{${e(rmbUpper(total))}}`, `\\newcommand\\BidTaxRate{${prices.tax_rate || ''}\\%}`)
-    // 开标一览表
+    out.total = e(money(total, prices.currency))
+    out.totalUpper = e(rmbUpper(total))
+    out.taxRate = `${prices.tax_rate || ''}\\%`
     const head = [w.seq, w.product, weighted ? w.weight : w.qty, w.unit, w.limit, w.brand, w.price, weighted ? w.wsub : w.sub].join(' & ')
-    L.push(
-      '\\newcommand\\BidPriceTable{\\begingroup\\footnotesize\\setlength\\tabcolsep{2.5pt}',
+    out.priceTable = [
       '\\begin{longtable}{|c|p{0.16\\linewidth}|c|c|p{0.13\\linewidth}|p{0.13\\linewidth}|r|r|}\\hline',
       `${head}\\\\\\hline\\endhead`,
       ...prices.items.map((it, i) => `${i + 1} & ${e(it.name)} & ${weighted ? it.weight || '' : it.qty} & ${e(it.unit)} & ${it.limit ? e(money(it.limit, prices.currency)) : '/'} & ${e(it.brand)} & ${e(money(itemPrice(it), prices.currency))} & ${e(money(itemSubtotal(it), prices.currency))}\\\\\\hline`),
       `\\multicolumn{7}{|r|}{${weighted ? w.wtotal : w.total}} & ${e(money(total, prices.currency))}\\\\\\hline`,
       `\\multicolumn{8}{|l|}{${en ? '' : w.upper + e(rmbUpper(total))}${prices.tax_rate ? `${en ? 'Tax rate: ' : w.rate}${prices.tax_rate}\\%` : ''}}\\\\\\hline`,
-      '\\end{longtable}\\endgroup}',
-    )
-    // 报价明细表
+      '\\end{longtable}',
+    ].join('\n')
     const rows: string[] = []
     for (const it of prices.items) {
       const parts = it.parts.length ? it.parts : [{ name: it.name, qty: it.qty, unit: it.unit, brand: it.brand, desc: it.desc, price: itemPrice(it) }]
       parts.forEach((p, j) => rows.push(`${j === 0 ? e(it.name) : ''} & ${e(p.name)} & ${p.qty} & ${e(p.unit)} & ${e(p.brand)} & ${e(p.desc)} & ${e(money(p.price, prices.currency))} & ${e(money(p.qty * p.price, prices.currency))}\\\\\\hline`))
       rows.push(`\\multicolumn{7}{|r|}{${e(it.name)}${en ? ' ' : ''}${w.ptotal}} & ${e(money(itemPrice(it), prices.currency))}\\\\\\hline`)
     }
-    L.push(
-      '\\newcommand\\BidPriceDetail{\\begingroup\\footnotesize\\setlength\\tabcolsep{2.5pt}',
+    out.priceDetail = [
       '\\begin{longtable}{|p{0.12\\linewidth}|p{0.12\\linewidth}|c|c|p{0.12\\linewidth}|p{0.22\\linewidth}|r|r|}\\hline',
       `${[w.product, w.part, w.qty, w.unit, w.brand, w.desc, w.price, w.psub].join(' & ')}\\\\\\hline\\endhead`,
       ...rows,
-      '\\end{longtable}\\endgroup}',
-    )
+      '\\end{longtable}',
+    ].join('\n')
   }
   if (reqs) {
     const scores = reqs.items.filter((x) => x.kind === 'score')
     const totalPts = scores.reduce((s, x) => s + x.points, 0)
     const selfPts = scores.reduce((s, x) => s + x.self, 0)
-    L.push(
-      '% 评分索引表: the scoring items, the bidder\'s own score, and where each is answered',
-      '\\newcommand\\BidScoreIndex{\\begingroup\\small\\setlength\\tabcolsep{3pt}',
+    out.scoreIndex = [
       '\\begin{longtable}{|p{0.14\\linewidth}|p{0.36\\linewidth}|c|c|p{0.18\\linewidth}|c|}\\hline',
       `${[w.item, w.itemText, w.points, w.self, w.basis, w.pages].join(' & ')}\\\\\\hline\\endhead`,
-      ...scores.map((x) => `${e(x.title)} & ${e(short(x.text, 220))} & ${x.points || ''} & ${x.self || (x.self === 0 && x.points ? 0 : '')} & ${e(x.basis)} & ${opts.pages ? e(opts.pages(x.id)) : `\\BidPages{${x.id}}`}\\\\\\hline`),
+      ...scores.map((x) => `${e(x.title)} & ${e(short(x.text, 220))} & ${x.points || ''} & ${x.self || (x.self === 0 && x.points ? 0 : '')} & ${e(x.basis)} & ${pages ? e(pages(x.id)) : `\\BidPages{${x.id}}`}\\\\\\hline`),
       `\\multicolumn{2}{|r|}{${w.sum}} & ${totalPts || ''} & ${selfPts || ''} & & \\\\\\hline`,
-      '\\end{longtable}\\endgroup}',
-    )
+      '\\end{longtable}',
+    ].join('\n')
     const devRow = (x: Requirement, i: number) =>
       `${i + 1} & ${e((x.kind === 'mandatory' ? w.mark : '') + (x.title || x.section))} & ${e(x.text)} & ${e(x.response)} & ${x.deviation === 'positive' ? w.pos : x.deviation === 'negative' ? w.neg : x.deviation === 'none' ? w.none : ''}\\\\\\hline`
-    const table = (rows: Requirement[]) => [
-      '{\\begingroup\\small\\setlength\\tabcolsep{3pt}',
-      '\\begin{longtable}{|c|p{0.14\\linewidth}|p{0.32\\linewidth}|p{0.32\\linewidth}|c|}\\hline',
-      `${[w.seq, w.content, w.ask, w.answer, w.dev].join(' & ')}\\\\\\hline\\endhead`,
-      ...rows.map(devRow),
-      '\\end{longtable}\\endgroup}',
-    ]
-    L.push(
-      '% 偏离表 / 点对点应答: \\BidResponses{mandatory} (the ▲ terms), \\BidResponses{all} (every term with an answer)',
-      '\\newcommand\\BidResponsesmandatory' + table(reqs.items.filter((x) => x.kind === 'mandatory' && x.response)).join('\n'),
-      '\\newcommand\\BidResponsesall' + table(reqs.items.filter((x) => x.response)).join('\n'),
-      '\\newcommand\\BidResponses[1]{\\csname BidResponses#1\\endcsname}',
-    )
+    const table = (rows: Requirement[]) =>
+      [
+        '\\begin{longtable}{|c|p{0.14\\linewidth}|p{0.32\\linewidth}|p{0.32\\linewidth}|c|}\\hline',
+        `${[w.seq, w.content, w.ask, w.answer, w.dev].join(' & ')}\\\\\\hline\\endhead`,
+        ...rows.map(devRow),
+        '\\end{longtable}',
+      ].join('\n')
+    out.responsesMandatory = table(reqs.items.filter((x) => x.kind === 'mandatory' && x.response))
+    out.responsesAll = table(reqs.items.filter((x) => x.response))
   }
-  return L.join('\n') + '\n'
+  return out
+}
+
+/**
+ * A volume for Word: pandoc cannot expand the bid's commands, so they are written out here
+ * (fields, cover, tables with their pages, marks), and the \input of bid/fields goes. A
+ * \verb|…| is left as it is.
+ */
+export function bidForWord(text: string, info: BidInfo, prices: BidPrices | null, reqs: BidRequirements | null, pages: (id: string) => string) {
+  const e = texEscape
+  const w = WORDS[info.lang ?? 'zh']
+  const en = info.lang === 'en'
+  const t = bidTables(info, prices, reqs, pages)
+  const fields = new Map<string, string>()
+  for (const f of INFO_FIELDS) fields.set(f.macro, e(f.key === 'date' && !en ? cnDate(info[f.key] as string) : (info[f.key] as string)))
+  for (const x of info.extra) fields.set('Bid' + x.key, e(x.value))
+  if (t.total !== null) {
+    fields.set('BidTotal', t.total)
+    fields.set('BidTotalUpper', t.totalUpper)
+    fields.set('BidTaxRate', t.taxRate)
+  }
+  const field = (m: string) => fields.get(m) ?? ''
+  const cover = (title: string) =>
+    [
+      '\\begin{center}',
+      `{\\Large ${field('BidBuyer')}}`,
+      '',
+      `${w.no}${field('BidNo')}`,
+      '',
+      `${w.project}${field('BidProject')}`,
+      '',
+      `{\\Huge \\textbf{${title}}}`,
+      '',
+      `${w.bidder}${field('BidBidder')}${w.seal}`,
+      '',
+      `${w.projectName}${field('BidProject')}`,
+      '',
+      field('BidDate'),
+      '\\end{center}',
+      '',
+      '\\newpage',
+    ].join('\n')
+  const expand = (s: string) =>
+    s
+      .replace(/^[ \t]*\\input\{bid\/fields(\.tex)?\}[ \t]*\n?/gm, '')
+      .replace(/\\BidCover\{([^}]*)\}/g, (_m, title) => cover(title))
+      .replace(/\\BidResponses\{(mandatory|all)\}/g, (_m, k) => (k === 'all' ? t.responsesAll : t.responsesMandatory) ?? '')
+      .replace(/\\BidScoreIndex(?![A-Za-z])/g, () => t.scoreIndex ?? '')
+      .replace(/\\BidPriceTable(?![A-Za-z])/g, () => t.priceTable ?? '')
+      .replace(/\\BidPriceDetail(?![A-Za-z])/g, () => t.priceDetail ?? '')
+      .replace(/\\(Req|ReqEnd)\{[^}]*\}/g, '')
+      .replace(/\\BidMark(\{\})?/g, '▲')
+      .replace(/\\BidStar(\{\})?/g, '★')
+      .replace(/\\(Bid[A-Za-z]+)(?![A-Za-z])(\{\})?/g, (m, name) => (fields.has(name) ? field(name) : m))
+  return outsideVerb(text, expand)
+}
+
+/** `fn` applied to the text outside \verb|…| (which stays as written). */
+export function outsideVerb(text: string, fn: (s: string) => string) {
+  return text
+    .split(/(\\verb\*?([^A-Za-z\s*])[^\n]*?\2)/)
+    .map((part, i) => (i % 3 === 1 ? part : i % 3 === 2 ? '' : fn(part)))
+    .join('')
 }
 
 /** The generated file, added to a snapshot that has bid data (unless the project has its own bid/fields.tex). */

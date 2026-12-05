@@ -1,6 +1,6 @@
 /** A bid written as data and text: the data made into commands every volume uses. */
 import { describe, expect, it } from 'vitest'
-import { BID_FIELDS, cnDate, fieldsTex, itemPrice, partsSum, priceTotal, readInfo, readPrices, readRequirements, reqAnchors, rmbUpper, texEscape, withBidFiles } from '../src/bid'
+import { BID_FIELDS, bidForWord, cnDate, fieldsTex, itemPrice, partsSum, priceTotal, readInfo, readPrices, readRequirements, reqAnchors, rmbUpper, texEscape, withBidFiles } from '../src/bid'
 
 describe('amounts in RMB capitals', () => {
   it('writes them the way bids and cheques do', () => {
@@ -54,6 +54,31 @@ describe('the bid data', () => {
     expect(tex).toContain('2 & 会议服务器 & 1.2 & 台 & ￥150,000.00 & Acme MS-2 & ￥110,000.00 & ￥132,000.00')
     expect(tex).toContain('综合实力 & 横向比较 & 3 & 3 &  & \\BidPages{S1}')
     expect(tex).toContain('1 & \\BidMark{}信源解调 & QPSK \\& 8PSK & 支持 & 正偏离')
+  })
+  it('writes the commands out for Word, with the pages, and leaves \verb alone', () => {
+    const info = readInfo({ project: '会议系统升级', number: 'XG-2025-0107', buyer: '某研究院', bidder: '某科技有限公司', date: '2025-06-20', extra: [{ key: 'Bond', label: '投标保证金', value: '伍万圆整' }] })
+    const reqs = readRequirements({ items: [{ id: 'S1', kind: 'score', title: '综合实力', text: '横向比较', points: 3, self: 3 }, { id: 'T6', kind: 'mandatory', title: '信源解调', text: '▲支持 QPSK', response: '支持', deviation: 'positive' }] })
+    const volume = [
+      '\\documentclass{ctexart}',
+      '\\input{bid/fields}',
+      '\\begin{document}',
+      '\\BidCover{资信技术文件}',
+      '项目：\\BidProject，保证金 \\BidBond{}，合计 \\BidTotal。',
+      '\\BidScoreIndex',
+      '\\Req{T6}\\BidResponses{mandatory}\\ReqEnd{T6}',
+      '例：\\verb|\\BidMaterial{materials/license.pdf}| 和 \\BidUnknown',
+      '\\end{document}',
+    ].join('\n')
+    const out = bidForWord(volume, info, prices, reqs, (id) => (id === 'S1' ? 'P3' : '/'))
+    expect(out).not.toContain('\\input{bid/fields}')
+    expect(out).toContain('{\\Huge \\textbf{资信技术文件}}')
+    expect(out).toContain('项目编号：XG-2025-0107')
+    expect(out).toContain('项目：会议系统升级，保证金 伍万圆整，合计 ￥250,080.00。')
+    expect(out).toContain('综合实力 & 横向比较 & 3 & 3 &  & P3\\\\\\hline')
+    expect(out).toContain('1 & ▲信源解调 & ▲支持 QPSK & 支持 & 正偏离')
+    expect(out).not.toMatch(/\\Req(End)?\{|\\BidMark|\\begingroup/)
+    expect(out).toContain('\\verb|\\BidMaterial{materials/license.pdf}|')
+    expect(out).toContain('\\BidUnknown')
   })
   it('is added to a snapshot that has bid/info.json, unless the project has its own fields', () => {
     const snap = withBidFiles({ texts: [{ path: 'bid/info.json', text: '{"project":"P"}' }, { path: 'bid/prices.json', text: 'not json' }] })
