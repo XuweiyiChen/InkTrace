@@ -981,7 +981,9 @@ export class TexToolchain {
     await mkdir(jobDir, { recursive: true })
     try {
       await writeFile(path.join(jobDir, 'in.doc'), doc)
-      const r = await this.run(this.cfg.soffice, ['-env:UserInstallation=file://' + path.join(jobDir, 'lo'), '--headless', '--norestore', '--convert-to', 'docx', '--outdir', jobDir, 'in.doc'], { jobDir, cwd: jobDir, timeoutMs: this.cfg.convertTimeoutMs ? this.cfg.convertTimeoutMs * 3 : 240_000 })
+      // LibreOffice reads part of its setup from /etc/libreoffice: it is shown in the sandbox too
+      const ro = existsSync('/etc/libreoffice') ? ['/etc/libreoffice'] : []
+      const r = await this.run(this.cfg.soffice, ['-env:UserInstallation=file://' + path.join(jobDir, 'lo'), '--headless', '--norestore', '--convert-to', 'docx', '--outdir', jobDir, 'in.doc'], { jobDir, cwd: jobDir, ro, timeoutMs: this.cfg.convertTimeoutMs ? this.cfg.convertTimeoutMs * 3 : 240_000 })
       const out = await readFile(path.join(jobDir, 'in.docx')).catch(() => null)
       if (!out) throw new MsgError(L('转换 .doc 失败：{0}', ((r.timedOut ? 'timed out' : r.stderr || r.stdout) || `exit ${r.code}`).trim().slice(0, 300)))
       return out
