@@ -9,6 +9,9 @@
  *   (or INKTRACE_SERVER and INKTRACE_AGENT_TOKEN in the environment)
  */
 import { runLocalAgent } from './local-agent'
+import { useSourceMcp } from './mcp-command'
+
+useSourceMcp()
 
 const arg = (name: string) => {
   const i = process.argv.indexOf('--' + name)

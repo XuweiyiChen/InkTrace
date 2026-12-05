@@ -1,0 +1,17 @@
+{
+  "currency": "$",
+  "tax_rate": 0,
+  "items": [
+    {
+      "name": "Collaborative writing platform",
+      "spec": "Real-time LaTeX editing; every change reviewable",
+      "weight": 1, "unit": "set", "limit": 18000,
+      "brand": "InkTrace Enterprise", "desc": "Self-hosted; agent review, signing, PDF export",
+      "parts": [
+        { "name": "Software license", "qty": 1, "unit": "set", "brand": "InkTrace Enterprise", "desc": "Unlimited users, one year", "price": 12500 },
+        { "name": "Installation and training", "qty": 1, "unit": "job", "brand": "InkTrace", "desc": "On site, two trainings", "price": 2500 }
+      ]
+    },
+    { "name": "Annual support", "spec": "Response within 4 working hours", "weight": 1, "unit": "year", "limit": 3000, "brand": "InkTrace", "desc": "Remote support, quarterly checks", "price": 1800 }
+  ]
+}

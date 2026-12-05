@@ -9,6 +9,7 @@
  */
 import { execFileSync } from 'node:child_process'
 import { TokenRefused, runLocalAgent } from '../../../services/agent-worker/src/local-agent'
+import { runMcpProxy } from '../../../services/agent-worker/src/mcp-proxy'
 
 const say = (o: object) => process.stdout.write(JSON.stringify(o) + '\n')
 
@@ -26,37 +27,52 @@ function loginPath() {
   }
 }
 
-const server = String(process.env.INKTRACE_SERVER ?? '').replace(/\/+$/, '')
-const token = String(process.env.INKTRACE_AGENT_TOKEN ?? '')
-if (!/^https?:\/\//.test(server) || !token.startsWith('itk_')) {
-  say({ event: 'status', state: 'error', code: 'not_set_up', message: 'INKTRACE_SERVER and INKTRACE_AGENT_TOKEN are needed' })
-  process.exit(2)
-}
-loginPath()
+// `inktrace-agent mcp`: the MCP server Claude Code or Codex starts for a request (InkTrace's tools)
+if (process.argv.includes('mcp') && process.env.INKTRACE_MCP_TASK) {
+  runMcpProxy().then(
+    () => process.exit(0),
+    (err) => {
+      process.stderr.write(String((err as Error)?.message ?? err) + '\n')
+      process.exit(1)
+    },
+  )
+} else main()
 
-let stopping = false
-const stop = () => {
-  stopping = true
-  setTimeout(() => process.exit(0), 4000).unref()
-}
-process.on('SIGINT', stop)
-process.on('SIGTERM', stop)
-// the app keeps our stdin open; when it goes away, so do we
-process.stdin.on('end', stop)
-process.stdin.on('error', stop)
-process.stdin.resume()
+function main() {
+  // this same program is that MCP server
+  globalThis.__inktraceMcp = { command: process.execPath, args: ['mcp'] }
+  const server = String(process.env.INKTRACE_SERVER ?? '').replace(/\/+$/, '')
+  const token = String(process.env.INKTRACE_AGENT_TOKEN ?? '')
+  if (!/^https?:\/\//.test(server) || !token.startsWith('itk_')) {
+    say({ event: 'status', state: 'error', code: 'not_set_up', message: 'INKTRACE_SERVER and INKTRACE_AGENT_TOKEN are needed' })
+    process.exit(2)
+  }
+  loginPath()
 
-runLocalAgent({
-  server,
-  token,
-  stopping: () => stopping,
-  log: (msg, extra) => say({ event: 'log', msg, ...(extra ? { extra } : {}) }),
-  status: (s) => say({ event: 'status', ...s }),
-})
-  .then(() => process.exit(0))
-  .catch((err) => {
-    const refused = err instanceof TokenRefused
-    // (a refused token was reported already)
-    if (!refused) say({ event: 'status', state: 'error', code: 'failed', message: String((err as Error)?.message ?? err) })
-    process.exit(refused ? 3 : 1)
+  let stopping = false
+  const stop = () => {
+    stopping = true
+    setTimeout(() => process.exit(0), 4000).unref()
+  }
+  process.on('SIGINT', stop)
+  process.on('SIGTERM', stop)
+  // the app keeps our stdin open; when it goes away, so do we
+  process.stdin.on('end', stop)
+  process.stdin.on('error', stop)
+  process.stdin.resume()
+
+  runLocalAgent({
+    server,
+    token,
+    stopping: () => stopping,
+    log: (msg, extra) => say({ event: 'log', msg, ...(extra ? { extra } : {}) }),
+    status: (s) => say({ event: 'status', ...s }),
   })
+    .then(() => process.exit(0))
+    .catch((err) => {
+      const refused = err instanceof TokenRefused
+      // (a refused token was reported already)
+      if (!refused) say({ event: 'status', state: 'error', code: 'failed', message: String((err as Error)?.message ?? err) })
+      process.exit(refused ? 3 : 1)
+    })
+}

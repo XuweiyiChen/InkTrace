@@ -1017,3 +1017,78 @@ html:has(.ws), html:has(.ws) body { overflow: clip; height: 100%; }
   .dash.has-home .dash-home { position: fixed; z-index: 40; right: 0; top: 0; bottom: 0; width: min(420px, 100vw); box-shadow: -10px 0 40px rgba(0, 0, 0, .5); }
 }
 @media (max-width: 900px) { .dash.has-home { grid-template-columns: minmax(0, 1fr); } }
+/* the next request starts a new conversation */
+.chat-head #chat-fresh[aria-pressed="true"] { background: rgba(255, 42, 109, .16); color: #fff; box-shadow: inset 0 0 0 1px rgba(255, 42, 109, .6); }
+
+/* ---- the bid panel (标书) */
+.field.sm, input.field.sm, select.field.sm { height: 30px; font-size: 13px; padding: 0 8px; }
+.field.xs, input.field.xs, select.field.xs { height: 26px; font-size: 12px; padding: 0 6px; width: auto; min-width: 0; }
+input.field.xs.num { width: 72px; text-align: right; }
+.field.bad, input.field.bad { border-color: var(--pink); box-shadow: 0 0 0 1px rgba(255, 42, 109, .45); }
+.bid { display: grid; gap: 6px; }
+.bid .bad { color: var(--pink); }
+.bid .warn { color: var(--orange); }
+.bid code { font-size: 11px; cursor: pointer; }
+.bid-tabs { display: flex; align-items: center; gap: 6px; position: sticky; top: 0; z-index: 1; background: var(--panel, var(--night)); padding: 2px 0 6px; }
+.bid-body { display: grid; gap: 6px; }
+.bid-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.bid-row .grow, .bid-row input.grow { flex: 1; min-width: 80px; width: auto; }
+.bid-vols, .bid-reqs, .bid-items, .bid-fs { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.bid-vol { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); }
+.bid-vol.on { border-color: rgba(59, 255, 176, .4); box-shadow: inset 3px 0 0 var(--mint); }
+.bid-vol .num { width: 18px; text-align: center; color: var(--muted, #8a8fa3); }
+.bid-fields { display: grid; gap: 6px; }
+.bid-field { display: grid; gap: 2px; font-size: 12px; }
+.bid-field > span { display: flex; align-items: center; gap: 6px; color: var(--muted, #8a8fa3); }
+.bid-field input.field.xs { width: 110px; }
+.bid-kinds { flex-wrap: wrap; height: auto; }
+.bid-kinds button { height: 24px; }
+.bid-only { display: flex; align-items: center; gap: 6px; }
+.bid-req { display: grid; gap: 4px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); }
+.bid-req.focus { border-color: var(--cyan); box-shadow: var(--glow-cyan); }
+.bid-req-h { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.bid-req-h b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.bid-req-h .mark { color: var(--orange); }
+.bid-req-t { color: var(--ink); opacity: .85; max-height: 5.2em; overflow: auto; }
+.bid-item { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); }
+.bid-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 6px; }
+.bid-grid label { display: grid; gap: 2px; color: var(--muted, #8a8fa3); }
+.bid-grid input.field.xs { width: 100%; }
+.bid-parts { width: 100%; border-collapse: collapse; }
+.bid-parts th { text-align: left; font-weight: 600; color: var(--muted, #8a8fa3); padding: 2px 4px; }
+.bid-parts td { padding: 2px 4px; }
+.bid-parts td input.field.xs { width: 100%; }
+.bid-total { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid rgba(5, 217, 232, .4); border-radius: 9px; }
+.bid-total b { font-size: 18px; color: var(--cyan); }
+.bid-f { display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border-radius: 8px; font-size: 13px; }
+.bid-f.error { background: rgba(255, 42, 109, .08); }
+.bid-f.warn { background: rgba(255, 154, 60, .07); }
+.bid-f.ok { opacity: .8; }
+.bid-f .bid-f-i { flex: none; color: var(--mint); }
+.bid-f.error .bid-f-i { color: var(--pink); }
+.bid-f.warn .bid-f-i { color: var(--orange); }
+
+/* ---- the library (资料库) */
+.lib { display: grid; gap: 10px; }
+.lib-bar { display: flex; align-items: center; gap: 8px; }
+.lib-bar input[type="search"] { max-width: 240px; }
+.lib-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; max-height: 55vh; overflow: auto; }
+.lib-item { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); }
+.lib-item.editing { display: grid; }
+.lib-main { flex: 1; display: grid; gap: 2px; min-width: 0; }
+.lib-main b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lib-main .small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lib-acts { display: flex; gap: 4px; flex: none; }
+.lib-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; }
+.lib-form label { display: grid; gap: 3px; font-size: 12px; color: var(--muted, #8a8fa3); }
+.lib-form label.wide { grid-column: 1 / -1; }
+.chip.bad { background: var(--accent-soft); color: var(--pink); border-color: rgba(255, 42, 109, .5); }
+/* the agent's skills (in "what the agent remembers") */
+.mem-list.skills li.skill { display: grid; gap: 4px; align-items: stretch; }
+.skill summary { cursor: pointer; }
+.skill-body { white-space: pre-wrap; padding: 6px 0 2px 14px; opacity: .9; }
+.skill-acts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.skill.off { opacity: .65; }
+.bid-vol { flex-wrap: wrap; row-gap: 4px; }
+.bid-vol > .grow { flex: 1 1 140px; min-width: 0; }
+.bid-vol .btn { flex: none; }

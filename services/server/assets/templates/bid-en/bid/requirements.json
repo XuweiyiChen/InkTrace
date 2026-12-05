@@ -1,0 +1,13 @@
+{
+  "source": "the tender (put it in the project, then ask the agent to make this list from it)",
+  "items": [
+    { "id": "Q1", "kind": "qualification", "title": "Legal capacity", "text": "A copy of the business license, sealed" },
+    { "id": "T1", "kind": "mandatory", "section": "Ch. 5, item 1", "title": "Real-time editing", "text": "At least 20 people edit one document at the same time", "response": "Any number of people edit at once; changes sync in real time", "deviation": "positive" },
+    { "id": "T2", "kind": "mandatory", "section": "Ch. 5, item 2", "title": "Review of changes", "text": "Every change by the agent or others can be accepted or rejected one by one", "response": "Each change is a proposal in the source, accepted or rejected one by one", "deviation": "none" },
+    { "id": "S1", "kind": "score", "title": "Company strength", "text": "Size and experience with similar projects, compared", "points": 5, "self": 4, "basis": "Company and references" },
+    { "id": "S2", "kind": "score", "title": "Technical proposal", "text": "Completeness and feasibility, compared", "points": 20, "self": 18, "basis": "Technical proposal" },
+    { "id": "V1", "kind": "invalid", "text": "The bid is not signed or sealed where the tender requires" },
+    { "id": "C1", "kind": "component", "title": "Scoring index" },
+    { "id": "C2", "kind": "component", "title": "Power of attorney" }
+  ]
+}

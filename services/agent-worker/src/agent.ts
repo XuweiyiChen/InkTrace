@@ -186,7 +186,7 @@ interface NewFile {
   content: string
   why?: string
 }
-interface Answer {
+export interface Answer {
   reply: string
   edits: EditSpec[]
   files: NewFile[]
@@ -414,6 +414,8 @@ async function checkFigures(api: WorkerApi, task: WorkerTask, opts: AgentOptions
 export interface AgentOptions extends RunOptions {
   models: ModelSources
   timeoutMs?: number
+  /** how a model with a person's key is reached (tests put a stand-in here) */
+  http?: typeof fetch
 }
 
 /** The model a task asked for: a source of this machine (a task for "my computer" names one), or a person's key. */
@@ -506,7 +508,7 @@ async function createFiles(api: WorkerApi, runtime: DocRuntime, task: WorkerTask
 }
 
 /** Hand edits over: proposals in review mode, writes in direct mode; then the agent's note in the chat. */
-async function deliver(api: WorkerApi, runtime: DocRuntime, task: WorkerTask, answer: Answer, opts: RunOptions, extra: Record<string, unknown>, revises: string | null = null) {
+export async function deliver(api: WorkerApi, runtime: DocRuntime, task: WorkerTask, answer: Answer, opts: RunOptions, extra: Record<string, unknown>, revises: string | null = null) {
   const mode = task.params.mode === 'direct' && !revises ? 'direct' : 'review'
   let created: string[] = []
   if (answer.files?.length) {

@@ -1,0 +1,28 @@
+{
+  "tax_rate": 6,
+  "items": [
+    {
+      "name": "协作写作平台",
+      "spec": "支持多人实时编辑 LaTeX，修改逐处可审阅",
+      "weight": 1,
+      "unit": "套",
+      "limit": 120000,
+      "brand": "InkTrace 企业版",
+      "desc": "私有部署，含 agent 审阅、签字盖章、PDF 导出",
+      "parts": [
+        { "name": "平台软件授权", "qty": 1, "unit": "套", "brand": "InkTrace 企业版", "desc": "不限用户数，一年", "price": 88000 },
+        { "name": "部署与培训", "qty": 1, "unit": "项", "brand": "InkTrace", "desc": "上门部署，两次培训", "price": 18000 }
+      ]
+    },
+    {
+      "name": "年度技术支持",
+      "spec": "工作日 4 小时内响应",
+      "weight": 1,
+      "unit": "年",
+      "limit": 20000,
+      "brand": "InkTrace",
+      "desc": "远程支持，季度巡检",
+      "price": 12000
+    }
+  ]
+}

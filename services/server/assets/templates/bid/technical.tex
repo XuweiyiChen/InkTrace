@@ -1,0 +1,57 @@
+% !TEX program = xelatex
+% 资信技术文件。项目和投标人的信息、报价、要求清单在 bid/ 里，三本共用：改一处，处处一致。
+\documentclass[UTF8,a4paper,zihao=-4]{ctexart}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage[hidelinks]{hyperref}
+\input{bid/fields}
+\setlength{\parskip}{0.4em}
+
+\begin{document}
+\BidCover{资信技术文件}
+\tableofcontents
+\newpage
+
+\section{评分索引表}\Req{C1}
+\BidScoreIndex
+
+\section{法定代表人资格证明书}
+\BidLegalRep 同志，现任我单位法定代表人，特此证明。
+
+\vspace{2em}
+\noindent 投标人（盖章）：\underline{\hspace{6cm}}
+
+\noindent 日期：\underline{\hspace{4cm}}
+
+\section{法定代表人授权委托书}\Req{C2}
+本人\BidLegalRep 系\BidBidder 的法定代表人，现委托\BidDelegate（\BidDelegateTitle）为我方全权代表，以我方名义参加\BidBuyer 组织的“\BidProject”（项目编号：\BidNo）投标活动，签署、澄清、递交、撤回、修改投标文件，签订合同和处理有关事宜，其法律后果由我方承担。
+
+委托期限：\BidValidity。代理人无转委托权。
+
+\vspace{2em}
+\noindent 投标人（盖章）：\underline{\hspace{6cm}}
+
+\noindent 法定代表人（签字）：\underline{\hspace{4.5cm}}
+
+\noindent 全权代表（签字）：\underline{\hspace{4.5cm}}
+
+\noindent 日期：\underline{\hspace{4cm}}
+
+\section{偏离表}\Req{C3}
+以下为招标文件 \BidMark{} 条款的逐条响应（内容在 bid/requirements.json 里，改那里或让 agent 改）。
+
+\BidResponses{mandatory}
+
+\section{技术方案}
+\subsection{实时协作}\Req{T1}
+（写这一条的应答：怎样满足“支持不少于 20 人同时编辑同一文档”。）
+
+\subsection{修改审阅}\Req{T2}
+（写这一条的应答。）
+
+\subsection{整体方案}\Req{S2}
+（技术方案正文。）\ReqEnd{S2}
+
+\section{公司简介和业绩}\Req{S1}
+（公司规模、同类项目业绩。营业执照、证书等扫描件可以从“资料库”插入，例如 \verb|\BidMaterial{materials/营业执照.pdf}|。）
+
+\end{document}

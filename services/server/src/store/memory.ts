@@ -2,6 +2,8 @@
 import { randomUUID } from 'node:crypto'
 import type { Receipt } from '@inktrace/document-core'
 import type {
+  AgentSkill,
+  LibraryItem,
   Invite,
   SignupCode,
   GithubLink,
@@ -426,6 +428,42 @@ export class MemoryStore implements Store {
   async setHomeData(id: string, data: HomeMessage['data']) {
     const m = this.home.find((x) => x.id === id)
     if (m) m.data = data ? structuredClone(data) : null
+  }
+  skills: AgentSkill[] = []
+  async listSkills(userId: string) {
+    return this.skills.filter((x) => x.user_id === userId).map((x) => ({ ...x }))
+  }
+  async addSkill(x: Omit<AgentSkill, 'created_at' | 'updated_at'>) {
+    const row: AgentSkill = { ...x, created_at: now(), updated_at: now() }
+    this.skills.push(row)
+    return { ...row }
+  }
+  async updateSkill(userId: string, id: string, patch: Partial<Pick<AgentSkill, 'name' | 'description' | 'body' | 'status' | 'uses'>>) {
+    const x = this.skills.find((r) => r.user_id === userId && r.id === id)
+    if (!x) return null
+    Object.assign(x, patch, { updated_at: now() })
+    return { ...x }
+  }
+  async deleteSkill(userId: string, id: string) {
+    this.skills = this.skills.filter((x) => !(x.user_id === userId && x.id === id))
+  }
+  library: LibraryItem[] = []
+  async listLibrary(userId: string) {
+    return this.library.filter((x) => x.user_id === userId).map((x) => ({ ...x }))
+  }
+  async addLibraryItem(x: Omit<LibraryItem, 'created_at' | 'updated_at'>) {
+    const row: LibraryItem = { ...x, created_at: now(), updated_at: now() }
+    this.library.push(row)
+    return { ...row }
+  }
+  async updateLibraryItem(userId: string, id: string, patch: Partial<Pick<LibraryItem, 'title' | 'kind' | 'text' | 'issued_at' | 'expires_at' | 'note'>>) {
+    const x = this.library.find((r) => r.user_id === userId && r.id === id)
+    if (!x) return null
+    Object.assign(x, patch, { updated_at: now() })
+    return { ...x }
+  }
+  async deleteLibraryItem(userId: string, id: string) {
+    this.library = this.library.filter((x) => !(x.user_id === userId && x.id === id))
   }
   async listMemories(userId: string) {
     return this.memories.filter((m) => m.user_id === userId).map((m) => ({ ...m }))

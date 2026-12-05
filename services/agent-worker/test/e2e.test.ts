@@ -329,13 +329,20 @@ describe('TeX toolchain (compile, DOCX import and export)', () => {
   it('creates the bid template with its signature spots', async () => {
     const { document } = await api('/v1/projects', { template: 'bid' })
     const { spots } = await api(`/v1/docs/${document.id}/signatures`)
-    expect(spots.filter((s: any) => s.kind !== 'date').map((s: any) => s.label)).toEqual([
-      '投标人（盖章）',
-      '法定代表人或其委托代理人（签字）',
-      '投标人（盖章）',
-      '法定代表人（签字）',
-      '委托代理人（签字）',
-    ])
+    // three volumes: the price volume, the qualification volume, the technical volume (its first one is the main file)
+    expect(spots.filter((s: any) => s.kind !== 'date').map((s: any) => `${s.path} ${s.label}`).sort()).toEqual(
+      [
+        'price.tex 投标人（盖章）',
+        'price.tex 全权代表（签字）',
+        'price.tex 投标人（盖章）',
+        'qualification.tex 投标人（盖章）',
+        'technical.tex 投标人（盖章）',
+        'technical.tex 投标人（盖章）',
+        'technical.tex 法定代表人（签字）',
+        'technical.tex 全权代表（签字）',
+      ].sort(),
+    )
+    expect((await files(document.id)).map((f: any) => f.path)).toEqual(expect.arrayContaining(['bid/info.json', 'bid/prices.json', 'bid/requirements.json', 'technical.tex']))
   })
 
   it('imports a LaTeX .zip (one top folder, images as blobs) and compiles it', async (ctx) => {

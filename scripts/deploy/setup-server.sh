@@ -88,6 +88,12 @@ if ! pandoc --version 2>/dev/null | head -1 | grep -q "pandoc $PANDOC_VERSION\$"
 fi
 note "$(pandoc --version | head -1)"
 
+# old Word files (.doc, as bids often are) are imported through LibreOffice; without it they are only read as text
+if ! command -v soffice >/dev/null 2>&1; then
+  apt-get install -y -q --no-install-recommends libreoffice-writer-nogui || note "LibreOffice not installed: .doc files are read as text, not imported"
+fi
+command -v soffice >/dev/null 2>&1 && note "$(soffice --version 2>/dev/null | head -1)"
+
 # ------------------------------------------------------------------ 2. the app
 step "2/8 InkTrace in $APP"
 id inktrace >/dev/null 2>&1 || useradd --system --create-home --home-dir "$HOME_DIR" --shell /bin/bash inktrace

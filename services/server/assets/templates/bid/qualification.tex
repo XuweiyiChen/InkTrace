@@ -1,0 +1,30 @@
+% !TEX program = xelatex
+% 资格响应文件：按招标公告的资格要求逐条响应。
+\documentclass[UTF8,a4paper,zihao=-4]{ctexart}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage[hidelinks]{hyperref}
+\input{bid/fields}
+\setlength{\parskip}{0.4em}
+
+\begin{document}
+\BidCover{资格响应文件}
+\tableofcontents
+\newpage
+
+\section{具有独立承担民事责任的能力}\Req{Q1}
+营业执照复印件（加盖公章）：从“资料库”插入扫描件，例如 \verb|\BidMaterial{materials/营业执照.pdf}|。
+
+\section{有依法缴纳税收和社会保障资金的良好记录}\Req{Q2}
+（插入纳税和社保缴纳证明。）
+
+\section{非联合体投标}
+致\BidBuyer、\BidAgency：
+
+我司参加贵方“\BidProject”（项目编号：\BidNo）的投标，承诺为非联合体投标。
+
+\vspace{2em}
+\noindent 投标人（盖章）：\underline{\hspace{6cm}}
+
+\noindent 日期：\underline{\hspace{4cm}}
+
+\end{document}

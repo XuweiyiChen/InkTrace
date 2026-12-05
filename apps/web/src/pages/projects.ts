@@ -45,7 +45,7 @@ export async function renderProjects(mount: HTMLElement, go: (path: string) => v
           <button data-new="upload">${icon('upload')}<span><span class="m-t">${tr('上传…')}</span><span class="m-d">${tr('Word（转换为 LaTeX）、LaTeX 项目 .zip 或单个 .tex')}</span></span></button>
           <button data-new="github">${icon('git')}<span><span class="m-t">${tr('从 GitHub 导入…')}</span><span class="m-d">${tr('一个仓库（或其中一个文件夹），导入后可以继续拉取和推送')}</span></span></button>
           <button data-new="contract">${icon('pen')}<span><span class="m-t">${tr('合同（示例）')}</span><span class="m-d">${tr('技术服务合同，甲乙双方签字盖章处会自动高亮')}</span></span></button>
-          <button data-new="bid">${icon('pen')}<span><span class="m-t">${tr('标书 · 投标函（示例）')}</span><span class="m-d">${tr('投标函与授权委托书，含盖章与签字位置')}</span></span></button>
+          <button data-new="bid">${icon('pen')}<span><span class="m-t">${tr('标书（三卷）')}</span><span class="m-d">${tr('资信技术、资格响应、报价三卷，共用项目信息；要求清单、报价表、交标前检查')}</span></span></button>
           <button data-new="blank">${icon('file')}<span><span class="m-t">${tr('空白项目')}</span><span class="m-d">${tr('按界面语言设好文档类、字体和编译器')}</span></span></button>
         </div>
       </div>
@@ -68,7 +68,7 @@ export async function renderProjects(mount: HTMLElement, go: (path: string) => v
         <thead><tr><th>${tr('标题')}</th><th>${tr('所有者')}</th><th>${tr('我的角色')}</th><th>${tr('最近修改')}</th><th style="text-align:right">${tr('操作')}</th></tr></thead>
         <tbody id="rows"><tr><td colspan="5" class="muted">${tr('加载中…')}</td></tr></tbody>
       </table></div>
-      <input type="file" id="file" accept=".docx,.zip,.tex,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/zip" hidden>
+      <input type="file" id="file" accept=".docx,.doc,.zip,.tex,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,application/zip" hidden>
     </main>
     <aside class="dash-home" id="home" aria-label="${tr('我的 agent')}"></aside>
   </div>`
@@ -164,7 +164,7 @@ export async function renderProjects(mount: HTMLElement, go: (path: string) => v
   const uploadDialog = (initial?: File) => {
     const m = modal(
       tr('上传 Word 或 LaTeX'),
-      `<div class="drop" id="drop" tabindex="0" role="button"><strong>${tr('拖入 .docx、.zip 或 .tex 文件')}</strong>${tr('，或点击选择')}<br><span class="small">${tr('最大 100 MB · Word 会转换为 LaTeX；原件原样保留，导出 Word 时沿用它的样式')}</span></div>
+      `<div class="drop" id="drop" tabindex="0" role="button"><strong>${tr('拖入 .docx、.doc、.zip 或 .tex 文件')}</strong>${tr('，或点击选择')}<br><span class="small">${tr('最大 400 MB · Word 会转换为 LaTeX；原件原样保留，导出 Word 时沿用它的样式')}</span></div>
        <div><label class="lbl" for="ptitle">${tr('项目名称')}</label><input class="field" id="ptitle" placeholder="${tr('默认使用文件名')}"></div>
        <div id="up-state" hidden><p class="small" id="up-text"></p><div class="progress"><i id="up-bar"></i></div></div>`,
       `<button class="btn" data-close>${tr('取消')}</button><button class="btn primary" id="up-go" disabled>${icon('upload')}${tr('导入')}</button>`,
@@ -174,7 +174,7 @@ export async function renderProjects(mount: HTMLElement, go: (path: string) => v
     const go_ = m.root.querySelector<HTMLButtonElement>('#up-go')!
     const pick = (f: File | null | undefined) => {
       if (!f) return
-      if (!/\.(docx|zip|tex)$/i.test(f.name)) return toast(tr('支持 .docx、.zip（LaTeX 项目）和 .tex 文件'), 'err')
+      if (!/\.(docx|doc|zip|tex)$/i.test(f.name)) return toast(tr('支持 .docx、.doc、.zip（LaTeX 项目）和 .tex 文件'), 'err')
       file = f
       drop.innerHTML = `<strong>${esc(f.name)}</strong><br><span class="small">${(f.size / 1024).toFixed(0)} KB</span>`
       go_.disabled = false
@@ -204,7 +204,7 @@ export async function renderProjects(mount: HTMLElement, go: (path: string) => v
         const r = await uploadFile(`/v1/projects/import?filename=${encodeURIComponent(file.name)}&title=${encodeURIComponent(title)}`, file, (f) => {
           bar.style.width = Math.round(f * 100) + '%'
           if (f >= 1) {
-            txt.textContent = /\.docx$/i.test(file!.name) ? tr('上传完成，正在把 Word 转换为 LaTeX…') : tr('上传完成，正在建立 LaTeX 源稿…')
+            txt.textContent = /\.docx?$/i.test(file!.name) ? tr('上传完成，正在把 Word 转换为 LaTeX…') : tr('上传完成，正在建立 LaTeX 源稿…')
             bar.parentElement!.classList.add('indet')
           }
         })

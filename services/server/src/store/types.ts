@@ -234,6 +234,45 @@ export interface HomeMessage {
   created_at: string
 }
 
+/** A person's material for bids: a scan or PDF (licence, certificate, test report, contract, CV …) or a piece of text, kept to use again. */
+export interface LibraryItem {
+  id: string
+  user_id: string
+  title: string
+  kind: 'license' | 'certificate' | 'report' | 'contract' | 'person' | 'text' | 'other'
+  /** a file: its bytes in the blob store; null for text */
+  sha256: string | null
+  bytes: number
+  mime: string | null
+  filename: string | null
+  text: string | null
+  /** YYYY-MM-DD */
+  issued_at: string | null
+  expires_at: string | null
+  note: string
+  created_at: string
+  updated_at: string
+}
+export const LIBRARY_KINDS: LibraryItem['kind'][] = ['license', 'certificate', 'report', 'contract', 'person', 'text', 'other']
+
+/**
+ * A way of working the agent learned with a person (how they want a scoring index written, how to
+ * fit their template to a page limit): proposed by the agent, used only once the person approves it.
+ */
+export interface AgentSkill {
+  id: string
+  user_id: string
+  name: string
+  description: string
+  body: string
+  status: 'proposed' | 'active' | 'off'
+  uses: number
+  /** the paper it was learned in */
+  doc_id: string | null
+  created_at: string
+  updated_at: string
+}
+
 /** Something the agent keeps in mind for all of a person's papers: said by them, or learned from their notes. */
 export interface Memory {
   id: string
@@ -493,6 +532,14 @@ export interface Store {
   setHomeData(id: string, data: HomeMessage['data']): Promise<void>
 
   /** what the agent keeps in mind for a person, oldest first */
+  listSkills(userId: string): Promise<AgentSkill[]>
+  addSkill(x: Omit<AgentSkill, 'created_at' | 'updated_at'>): Promise<AgentSkill>
+  updateSkill(userId: string, id: string, patch: Partial<Pick<AgentSkill, 'name' | 'description' | 'body' | 'status' | 'uses'>>): Promise<AgentSkill | null>
+  deleteSkill(userId: string, id: string): Promise<void>
+  listLibrary(userId: string): Promise<LibraryItem[]>
+  addLibraryItem(x: Omit<LibraryItem, 'created_at' | 'updated_at'>): Promise<LibraryItem>
+  updateLibraryItem(userId: string, id: string, patch: Partial<Pick<LibraryItem, 'title' | 'kind' | 'text' | 'issued_at' | 'expires_at' | 'note'>>): Promise<LibraryItem | null>
+  deleteLibraryItem(userId: string, id: string): Promise<void>
   listMemories(userId: string): Promise<Memory[]>
   addMemory(m: Omit<Memory, 'created_at'>): Promise<Memory>
   deleteMemory(userId: string, id: string): Promise<void>

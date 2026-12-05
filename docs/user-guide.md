@@ -25,9 +25,10 @@ The desktop app is InkTrace for Windows, macOS and Linux with the agent built in
 | Choice | What you get |
 | --- | --- |
 | Sample project | A short paper split over several files, for trying the agent |
-| Upload… | A Word file (`.docx`, converted to LaTeX), a LaTeX project (`.zip`) or a single `.tex` |
+| Upload… | A Word file (`.docx`, or an old `.doc` on a server with LibreOffice; converted to LaTeX), a LaTeX project (`.zip`) or a single `.tex`; up to 400 MB |
 | Import from GitHub… | A repository, or one folder of it, linked so you can keep pulling and pushing (see [GitHub](#github)) |
-| Contract (sample), Bid (sample) | Documents with signature and seal blanks, for trying signing |
+| Contract (sample) | A contract with signature and seal blanks, for trying signing |
+| Bid (three volumes) | A bid in three volumes sharing one set of data, with its requirements, price tables and check (see [Bids](#bids)) |
 | Blank project | One `main.tex`, set up for your interface language: document class, fonts and compiler |
 
 Chinese interfaces get Chinese samples; all other languages get English ones.
@@ -91,7 +92,7 @@ Tell it what you want in your own words, in any interface language:
 
 With Ollama, pick the largest model your machine runs: the model list shows each one's size. In our tests a 3B model answered with summaries instead of edits.
 
-The chip above the input shows the model and where the text goes (**text goes to Anthropic**, **to OpenAI**, **from your computer**, **stays on the server**). Click it to switch: models are grouped as **My computer**, **My keys** and **Server**, by exact version (for Claude Code: Fable 5.2, Opus 5.5, Sonnet 5.5, Haiku 5.5 and earlier), with the reasoning efforts each has. Models you can't use are greyed out with the reason. Your pick applies to your own requests; with none, your computer is used if it is connected, then your first key, then the project or server default. The agent can't run commands or touch your files itself: it reads what InkTrace gives it, asks InkTrace to compile, read or search, and answers with exact edits.
+The chip above the input shows the model and where the text goes (**text goes to Anthropic**, **to OpenAI**, **from your computer**, **stays on the server**). Click it to switch: models are grouped as **My computer**, **My keys** and **Server**, by exact version (for Claude Code: Fable 5.2, Opus 5.5, Sonnet 5.5, Haiku 5.5 and earlier), with the reasoning efforts each has. Models you can't use are greyed out with the reason. Your pick applies to your own requests; with none, your computer is used if it is connected, then your first key, then the project or server default. Claude Code, Codex and your own key work in a copy of the paper: they read and edit its files with their own tools, as many steps as needed, and use InkTrace's tools to typeset the copy, read Word, PDF and .doc files, look back at the conversation and their proposals. They can't reach anything else on the computer: Claude Code gets only its file tools, and Codex runs without its shell or web search. When the agent is done, InkTrace compares the copy with the paper and every difference becomes a proposal (or an edit, in direct mode).
 
 **Two modes**, switched above the input:
 
@@ -110,17 +111,17 @@ In both modes:
 - **Stop** halts the task at once; the server refuses anything the agent tries afterwards, and proposals not yet reviewed are discarded.
 - **Revert** takes back the whole task, or one change from the task card. Only the agent's characters are removed, and the text it replaced comes back. If a co-author typed inside the agent's text in the meantime, their words stay and you are asked to check by hand.
 
-**It remembers.** Each request comes with your conversation with it in this paper so far: your earlier requests, the agent's replies, and what was accepted or rejected, with people's comments. So "the same in section 3" or "not like last time" work, and it does not propose again what you rejected. Preferences you state for all your writing ("never use em dashes", "keep claims cautious"), in a request or in a rejection comment, are kept for all your papers: see, add or delete them in the model menu, **What the agent remembers…** It also keeps **notes** on each paper, which only you and it see: what the files are, what was decided, limits such as the page count, what is left to do. It updates them as it finishes a request and reads them before the next one; open **Notes** above the chat to read, edit or go back to an earlier version. In a long conversation it looks up older messages itself. It can read any file in the project: Word and PDF files too.
+**It remembers.** Each request comes with your conversation with it in this paper so far: your earlier requests, the agent's replies, and what was accepted or rejected, with people's comments. So "the same in section 3" or "not like last time" work, and it does not propose again what you rejected. Preferences you state for all your writing ("never use em dashes", "keep claims cautious"), in a request or in a rejection comment, are kept for all your papers: see, add or delete them in the model menu, **What the agent remembers…** It also keeps **notes** on each paper, which only you and it see: what the files are, what was decided, limits such as the page count, what is left to do. It updates them as it finishes a request and reads them before the next one; open **Notes** above the chat to read, edit or go back to an earlier version. In a long conversation it looks up older messages itself. It can read any file in the project: Word, old .doc and PDF files too. In each paper it goes on in the same conversation, so it knows what it did last time; **New conversation** above the chat makes the next request start afresh (notes and preferences stay). It sees its own proposals too: "take back those changes" gets you a card to confirm. When it works out a way of doing something that will help again (how you want a scoring index written, say), it proposes it as a **skill**; once you approve it in **What the agent remembers…**, it uses it in later requests when it applies.
 
 **Decide by typing.** Say "accept all the dash changes" or "reject the ones in the abstract, too casual". The agent picks them out and shows a card in the chat: which ones, **Go ahead** or **Cancel**. Tick **From now on, go ahead without asking** to skip the card. A reason you give is kept as each piece's comment; the agent does not redo those pieces unless you ask.
 
-**Longer jobs, typesetting included.** For work that needs more than one look ("fit it in 10 pages", "fix the overfull lines", "put Figure 3 at the top of page 5"), the agent works in steps: it compiles its draft on a copy of the project (your text does not change), sees the page count, errors, overfull lines and what is on each page, reads and searches the files, and adjusts, up to 8 steps. The banner shows each step; **Stop** ends it. Only the finished draft is proposed, and the task card lists the steps it took.
+**Longer jobs, typesetting included.** For work that needs more than one look ("fit it in 10 pages", "fix the overfull lines", "put Figure 3 at the top of page 5"), the agent typesets its copy as often as it needs, sees the page count, errors, overfull lines and what is on each page, and adjusts. The banner shows each step (read, edit, compile …); **Stop** ends it. Only the finished work is proposed, and the task card lists the steps it took. A question is just answered, with no changes.
 
 **Speak up while it works.** While the agent works on your request, what you send goes to that task; it reads it at its next step. If it finished before reading it, it takes it up as a new request. If its worker stops (a server restart, your computer going to sleep), the task carries on from its last step.
 
 **My agent, for all your papers.** Next to your project list, **My agent** is one conversation across all your papers. Ask about them ("which papers still have proposals to review?", "what does my co-author's survey say in its introduction?"), or have it change several at once ("add grant 62306123 to the acknowledgements of all my papers", "bring the method changes from the CHI paper into the TOCHI version"). It reads your papers (only the ones you can open) and hands each change to that paper's agent. The request appears in your chat in that paper, marked **From my agent**, and the changes wait there as proposals for you to review. It never changes a paper you can only view. At the top, it shows what happened since you were last here: proposals waiting, finished tasks, what co-authors did, and what it learned.
 
-With the agent on your own computer, all of this needs the desktop app 0.1.6 or newer.
+With the agent on your own computer, working in a copy needs the desktop app 0.1.7 or newer; older ones still work the older way (one answer at a time).
 
 The agent can't sign or seal, and it is told never to touch signatures. If you ask it to, it says so.
 
@@ -147,6 +148,19 @@ To undo a signature, you also need a face check; only the signer or a project ow
 The **Signing log** shows each event with person, time, face-match score and document fingerprint. The records are chained by hash, and the panel shows whether the chain is intact. You can download it as JSON. Only the signer and the project owner can see the check photos.
 
 > This is a record of who signed and when. It is not a certificate-based legal e-signature, and there is no liveness check yet.
+
+## Bids
+
+**New project → Bid (three volumes)** gives a bid in three volumes: technical and credentials, qualification, and price. Each volume is its own main file, typeset and exported on its own. What they share is data, written once:
+
+- **Info** (`bid/info.json`): project name and number, buyer, bidder, representatives, dates. The volumes use them as commands (`\BidProject`, `\BidNo` …; click a command in the panel to put it at the cursor), and each cover is `\BidCover{volume title}`, so a cover can't carry another volume's title.
+- **Requirements** (`bid/requirements.json`): what the tender asks for. Put the tender in the project (Word, .doc or PDF), then **Extract from tender** for a first list made by rules (▲/★ terms, scoring items with points, what makes a bid invalid, the parts a bid needs, qualifications), and **Ask the agent** to check and complete it against the tender. Where your text answers an item, click **Mark at cursor** (it writes `\Req{T6}`): the scoring index (`\BidScoreIndex`) takes its pages from these marks.
+- **Prices** (`bid/prices.json`): weights, price caps, unit prices and their parts. InkTrace adds them up and writes the amount in RMB capitals: `\BidPriceTable`, `\BidPriceDetail`, `\BidTotal`, `\BidTotalUpper`.
+- **Check**: before the bid goes out. It finds ▲ terms and parts not answered, negative deviations, prices over their cap or not adding up, prices in a volume other than the price volume, covers, project numbers and dates that differ, places not signed or sealed, and expired certificates; with **Check and typeset each volume** also compile errors and page references that did not resolve. **Ask the agent** has it read the bid against the tender for what rules can't see.
+
+**The library** (avatar menu) keeps your scans and texts for bids: business licence, certificates, test reports, contracts, CVs, company profile. Give each its expiry date; the list marks what is expiring, and the bid check reports what has expired. In a bid, **Library** puts one in: the file goes into `materials/` and `\BidMaterial{…}` at the cursor (a PDF as its pages). The agent can search and insert from it too.
+
+**Export each volume (PDF and Word)** downloads them all. In Word, page references and numbers are filled in from the typeset PDF, PDF scans become their pages, and `\newpage` is a page break.
 
 ## Sharing
 

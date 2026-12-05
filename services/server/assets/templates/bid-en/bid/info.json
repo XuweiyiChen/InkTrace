@@ -1,0 +1,24 @@
+{
+  "lang": "en",
+  "project": "Collaborative Writing Platform",
+  "number": "XG-2026-018",
+  "buyer": "Star Harbor Data Institute",
+  "agency": "Star Harbor Procurement Ltd.",
+  "bidder": "InkTrace Example Ltd.",
+  "legal_rep": "Ming Zhang",
+  "delegate": "An Li",
+  "delegate_title": "Sales Manager",
+  "address": "1 Example Road, Example City",
+  "phone": "+1 000 000 0000",
+  "date": "2026-12-20",
+  "deadline": "2026-12-20 09:30",
+  "validity": "90 days from the bid deadline",
+  "volumes": [
+    { "file": "technical.tex", "title": "Technical and Credentials" },
+    { "file": "qualification.tex", "title": "Qualification" },
+    { "file": "price.tex", "title": "Price" }
+  ],
+  "extra": [
+    { "key": "Bond", "label": "Bid bond", "value": "USD 3,000.00" }
+  ]
+}

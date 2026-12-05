@@ -13,6 +13,7 @@
  * PDF, DOCX, the outline and search are derived from this and never written back.
  */
 import * as Y from 'yjs'
+import { withBidFiles } from './bid'
 
 export type Compiler = 'xelatex' | 'pdflatex' | 'lualatex'
 export const COMPILERS: Compiler[] = ['xelatex', 'pdflatex', 'lualatex']
@@ -199,7 +200,8 @@ export function snapshot(doc: Y.Doc): Snapshot {
     if (e.text) out.texts.push({ path: e.path, text: e.text.toString() })
     else if (e.blob) out.blobs.push({ path: e.path, sha256: e.blob.sha256 })
   }
-  return out
+  // a bid: its data made into commands for the volumes (bid/fields.tex)
+  return withBidFiles(out)
 }
 
 /** Hash over the whole snapshot: same hash, same compile output. */

@@ -33,6 +33,8 @@ const app = createApp(store, {
   texBin: process.env.INKTRACE_TEXLIVE_BIN || null,
   figurePython: process.env.INKTRACE_FIGURE_PYTHON || null,
   pandoc: process.env.INKTRACE_PANDOC || 'pandoc',
+  // old Word files (.doc) are imported through LibreOffice where it is installed
+  soffice: process.env.INKTRACE_SOFFICE || (existsSync('/usr/bin/soffice') ? '/usr/bin/soffice' : null),
   sandbox: process.env.INKTRACE_SANDBOX === 'none' ? 'none' : process.env.INKTRACE_SANDBOX === 'bwrap' ? 'bwrap' : undefined,
   devLogin: process.env.INKTRACE_DEV_LOGIN === '1',
   compileTimeoutMs: Number(process.env.INKTRACE_COMPILE_TIMEOUT || 0) * 1000 || undefined,

@@ -107,7 +107,7 @@ export async function runLocalAgent(o: LocalAgentOptions) {
     20_000,
   )
   try {
-    await runLoop({ api, runtime, models, stepMs: 300, log: o.log, stopping: () => o.stopping() || !!refused, idleMs: 1500 })
+    await runLoop({ api, runtime, models, stepMs: 300, log: o.log, stopping: () => o.stopping() || !!refused, idleMs: 1500, connection: { server, token: o.token } })
   } finally {
     clearInterval(beat)
   }

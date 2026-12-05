@@ -1,0 +1,23 @@
+{
+  "project": "协作写作平台采购项目",
+  "number": "XG-2026-018",
+  "buyer": "星港数据研究院",
+  "agency": "星港招标代理有限公司",
+  "bidder": "InkTrace 示例科技有限公司",
+  "legal_rep": "张明",
+  "delegate": "李安",
+  "delegate_title": "商务经理",
+  "address": "示例市示例区示例路 1 号",
+  "phone": "010-00000000",
+  "date": "2026-12-20",
+  "deadline": "2026-12-20 09:30",
+  "validity": "自投标截止之日起 90 日",
+  "volumes": [
+    { "file": "technical.tex", "title": "资信技术文件" },
+    { "file": "qualification.tex", "title": "资格响应文件" },
+    { "file": "price.tex", "title": "报价文件" }
+  ],
+  "extra": [
+    { "key": "Bond", "label": "投标保证金", "value": "人民币贰万元整（¥20,000.00）" }
+  ]
+}

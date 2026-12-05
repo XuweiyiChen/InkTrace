@@ -2,6 +2,7 @@
 import type { ModelSources } from '@inktrace/models'
 import { runEdit, runReplaceReview, runRevise } from './agent'
 import { runHome } from './home'
+import { runWork, workRunner } from './work'
 import { runReplaceTerm, type DocRuntime, type WorkerApi, type WorkerTask } from './worker'
 
 export interface LoopOptions {
@@ -14,6 +15,10 @@ export interface LoopOptions {
   idleMs?: number
   /** how often a running task says it is still at it (a task without word for 3 minutes is taken over) */
   beatMs?: number
+  /** the server and token this agent signs in with: an agent that works in a copy of the paper needs them for InkTrace's tools */
+  connection?: { server: string; token: string }
+  /** where copies of papers are kept (default: ~/.inktrace/agent on a person's computer, a temporary folder on a server) */
+  workRoot?: string
 }
 
 export async function runTask(o: LoopOptions, task: WorkerTask) {
@@ -26,8 +31,13 @@ export async function runTask(o: LoopOptions, task: WorkerTask) {
   const beat = setInterval(() => void api.beat?.(task.id, task.epoch).catch(() => {}), o.beatMs ?? 30_000)
   try {
     const opts = { stepMs, log, models }
+    // Claude Code, Codex, or a model with a person's key: in a copy of the paper, with tools; a server without that, the older way
+    let runner = o.connection && api.brief ? workRunner(task, opts) : null
+    if (runner === 'api' && (await api.credential(task.id).catch(() => null))?.provider === 'compatible') runner = null
     const result =
-      task.kind === 'edit'
+      task.kind === 'edit' && runner
+        ? await runWork(api, runtime, task, { ...opts, connection: o.connection!, workRoot: o.workRoot }, runner)
+        : task.kind === 'edit'
         ? await runEdit(api, runtime, task, opts)
         : task.kind === 'home'
           ? await runHome(api, task, opts)

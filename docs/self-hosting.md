@@ -95,7 +95,8 @@ All settings live in `.env`.
 | `INKTRACE_COMPILE_TIMEOUT` | `480` | seconds per compile; a long tagged LuaLaTeX paper runs TeX a few times, up to a minute each |
 | `INKTRACE_FAST_PREVIEW` | on with bwrap | `0` turns off [fast preview](architecture.md#fast-preview) of LuaLaTeX projects; it keeps memory per open project (a long tagged paper: one to two GB, capped at 30% of the machine's) |
 | `INKTRACE_FACE_PYTHON`, `INKTRACE_FACE_MODELS` | | face check for signing |
-| `INKTRACE_FIGURE_PYTHON` | | Python with matplotlib, for figures |
+| `INKTRACE_FIGURE_PYTHON` | | Python with matplotlib, for figures (its Pillow also shrinks large scans put in the bid library) |
+| `INKTRACE_SOFFICE` | `/usr/bin/soffice` if there | LibreOffice, to import old Word files (`.doc`); the setup script installs `libreoffice-writer-nogui`. Without it `.doc` files are still read as text by the agent and by the bid tools |
 | `INKTRACE_GITHUB_CLIENT_ID` | | a GitHub OAuth app's client ID with device flow on: people sign in with GitHub instead of pasting a token |
 | `INKTRACE_GITHUB_CLIENT_SECRET` | | that app's client secret: people sign in on GitHub's website and come straight back (the app's callback URL must be `https://<your address>/v1/github/callback`) |
 | `INKTRACE_ALLOW_PRIVATE_MODELS` | off | `1` lets people's keys point at plain HTTP or private addresses (a lab's own model server); keep off on a public server |
@@ -104,6 +105,7 @@ All settings live in `.env`.
 | `INKTRACE_AGENT_MODEL` | first one found | the default model, as `source` or `source:model`, e.g. `claude-code:sonnet`, `ollama:qwen3:32b` |
 | `INKTRACE_AGENT_MODELS` | on | `off`: the server offers no model of its own; people use their own keys or computers |
 | `INKTRACE_CLAUDE_BIN`, `INKTRACE_CODEX_BIN` | `PATH`, `~/.local/bin` | where the agent command lines are |
+| `INKTRACE_AGENT_WORK` | the system's temporary folder | where the server's worker keeps each person's copy of a paper and its conversation with the agent (removed after 30 days unused) |
 | `INKTRACE_OLLAMA_URL` | `http://127.0.0.1:11434` | an Ollama server |
 | `INKTRACE_LLM_BASE_URL`, `INKTRACE_LLM_API_KEY`, `INKTRACE_LLM_NAME` | | any OpenAI-compatible server (vLLM, SGLang, LM Studio) |
 | `INKTRACE_DEV_LOGIN` | off | name-only login for local demos and tests; never on a shared server |
@@ -129,7 +131,7 @@ A server can also offer models of its own to everyone. Like [The Harness](https:
 
 Which models are offered: Claude Code has no command that lists them, so the server asks each current Claude model (and any your Claude Code settings name) for one word, once at start and again on **Detect again**, and greys out the ones the account can't use. That costs a fraction of a cent. Codex models come from `codex debug models`, with the efforts each one has.
 
-An agent command line is used only as a model. Each call runs in an empty temporary folder with a minimal environment (no database address, no tokens), with no tools: Claude Code gets `--tools ""`, no MCP servers and no user settings or hooks; Codex runs with its shell switched off in a read-only sandbox. Nothing is kept between calls. The edits come back as JSON and go through the same checks as every other agent write.
+An agent command line works in a copy of the paper: a folder with the paper's text files, one for each person and paper, with a minimal environment (no database address; its InkTrace token in a file only that user can read). Claude Code gets only its file tools (`--tools Read,Edit,Write,Glob,Grep`), which cannot read outside that folder, InkTrace's tools through an MCP server, and no user settings or hooks; Codex runs with its shell and web search off and writes only inside the copy. Each keeps its conversation for that paper (Claude Code's and Codex's own session files), so the next request goes on from it. What it changed becomes proposals through the same checks as every other agent write. Small local models (Ollama, an OpenAI-compatible server) are still used the older way: one JSON answer at a time, with no tools.
 
 The agent sends the relevant files, or the selected passage, only when someone asks it to do something. The chat says where the text went.
 

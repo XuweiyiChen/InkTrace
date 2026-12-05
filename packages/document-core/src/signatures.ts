@@ -87,7 +87,9 @@ export function findSignSpots(doc: Y.Doc): SignSpot[] {
     LABEL.lastIndex = 0
     for (let m = LABEL.exec(masked); m; m = LABEL.exec(masked)) {
       const raw = m[1]
-      const lead = raw.length - raw.trimStart().length
+      // spaces, and a command just before the words (\noindent 投标人（盖章）：), are not part of the label
+      const cmd = m.index > 0 && masked[m.index - 1] === '\\' ? /^[A-Za-z]+\*?/.exec(raw)?.[0].length ?? 0 : 0
+      const lead = cmd + (raw.length - cmd - raw.slice(cmd).trimStart().length)
       const labelStart = m.index + lead
       const labelEnd = m.index + m[0].length
       // keyword must be prose, not inside a command or its protected argument

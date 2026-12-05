@@ -2,6 +2,7 @@
 import { DESKTOP_DOWNLOAD, desktop } from './desktop'
 import { myModelsDialog } from './mymodels'
 import { codesDialog } from './codes'
+import { libraryDialog } from './library'
 import { api, auth, ApiError } from './api'
 import { captureFace } from './camera'
 import { ago, esc, icon, initials, modal, toast, toggleMenu, userColor } from './ui'
@@ -107,6 +108,7 @@ export function accountButton(host: HTMLElement, go: (p: string) => void, opts: 
       <div class="m-sep"></div>
       <button data-a="face">${icon('camera')}<span><span class="m-t">${m?.face_enrolled ? tr('重新登记人脸') : tr('登记本人人脸')}</span><span class="m-d">${m?.face_enrolled ? `${tr('已登记 · {0}', esc(ago(m.face_enrolled_at!)))}` : tr('签字、盖章前必须登记')}</span></span></button>
       <div class="acct-lang">${icon('globe')}${langSelect('field lang-select sm')}</div>
+      <button data-a="library">${icon('folderOpen')}<span><span class="m-t">${tr('资料库')}</span><span class="m-d">${tr('标书要用的证照、证书和常用文字，带有效期')}</span></span></button>
       <button data-a="models">${icon('key')}<span><span class="m-t">${tr('我的连接')}</span><span class="m-d">${tr('agent 用的模型和 key，以及 GitHub')}</span></span></button>
       ${m?.admin ? `<button data-a="codes">${icon('send')}<span><span class="m-t">${tr('注册邀请码')}</span><span class="m-d">${tr('让别人注册这台服务器')}</span></span></button>` : ''}
       <button data-a="password">${icon('lock')}<span><span class="m-t">${tr('修改密码')}</span></span></button>
@@ -130,6 +132,7 @@ export function accountButton(host: HTMLElement, go: (p: string) => void, opts: 
     if (a === 'face') await enrollFace()
     if (a === 'password') passwordDialog()
     if (a === 'models') myModelsDialog()
+    if (a === 'library') libraryDialog()
     if (a === 'codes') codesDialog()
     if (a === 'download') window.open(DESKTOP_DOWNLOAD, '_blank', 'noopener')
     if (a === 'logout') await logout(go)

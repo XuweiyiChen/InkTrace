@@ -1,0 +1,16 @@
+{
+  "source": "招标文件（把招标文件放进项目，再让 agent 从中整理这份清单）",
+  "items": [
+    { "id": "Q1", "kind": "qualification", "title": "独立承担民事责任的能力", "text": "提供营业执照复印件并加盖公章" },
+    { "id": "Q2", "kind": "qualification", "title": "依法缴纳税收和社会保障资金", "text": "提供近三个月纳税和社保缴纳证明" },
+    { "id": "T1", "kind": "mandatory", "section": "第五章 技术要求 1", "title": "实时协作", "text": "支持不少于 20 人同时编辑同一文档", "response": "支持不限人数同时编辑，修改实时同步", "deviation": "positive" },
+    { "id": "T2", "kind": "mandatory", "section": "第五章 技术要求 2", "title": "修改审阅", "text": "agent 或他人的每处修改可逐处接受或拒绝", "response": "每处修改作为提议标在源稿中，可逐处接受、拒绝或附意见", "deviation": "none" },
+    { "id": "S1", "kind": "score", "title": "综合实力", "text": "根据投标人企业规模、同类项目经验横向比较打分", "points": 5, "self": 4, "basis": "详见公司简介和业绩" },
+    { "id": "S2", "kind": "score", "title": "技术方案", "text": "根据方案完整性、可行性横向比较打分", "points": 20, "self": 18, "basis": "详见技术方案" },
+    { "id": "V1", "kind": "invalid", "text": "投标文件未按招标文件规定签字或盖章的" },
+    { "id": "V2", "kind": "invalid", "text": "投标报价超出最高限价的" },
+    { "id": "C1", "kind": "component", "title": "评分索引表" },
+    { "id": "C2", "kind": "component", "title": "法定代表人授权委托书" },
+    { "id": "C3", "kind": "component", "title": "偏离表" }
+  ]
+}

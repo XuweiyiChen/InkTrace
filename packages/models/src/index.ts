@@ -91,6 +91,8 @@ export interface ModelSources {
   /** `source` or `source:model`; falls back to INKTRACE_AGENT_MODEL, then to the first available source */
   resolve(choice?: string | null): Promise<{ source: ModelSource; model: string } | null>
   complete(sourceId: string, req: CompleteRequest): Promise<CompleteResult>
+  /** an agent program of this machine (Claude Code, Codex): where it is, and the environment it gets (its sign-in, nothing of ours) */
+  program?(sourceId: string): { bin: string; env: NodeJS.ProcessEnv } | null
 }
 
 export class ModelError extends Error {
@@ -596,7 +598,13 @@ export function createSources(opts: SourcesOptions = {}): ModelSources {
     }
   }
 
-  return { list, resolve, complete }
+  const program = (id: string) => {
+    const b = bins()
+    const bin = id === 'claude-code' ? b.claude : id === 'codex' ? b.codex : null
+    return bin ? { bin, env: childEnv(bin) } : null
+  }
+
+  return { list, resolve, complete, program }
 }
 
 // ---------------------------------------------------------------- a person's own key
@@ -733,4 +741,156 @@ export async function completeWithKey(k: ProviderKey, req: CompleteRequest, http
   const data = tryJson(text)
   if (data == null) throw new ModelError('the answer was not JSON', 'bad_answer')
   return { data, ms: Date.now() - started }
+}
+
+// ---------------------------------------------------------------- a model with tools, with a person's own key
+
+export interface ToolDef {
+  name: string
+  description: string
+  parameters: Record<string, unknown>
+}
+export interface ToolCall {
+  id: string
+  name: string
+  args: Record<string, unknown>
+}
+/** a conversation with tools: what was said, the model's turns (as the provider gave them), and what the tools gave back */
+export type ToolMessage =
+  | { role: 'user'; text: string }
+  | { role: 'assistant'; text: string; calls: ToolCall[]; raw: unknown }
+  | { role: 'tool'; results: Array<{ id: string; name: string; text: string; error?: boolean }> }
+export interface ToolTurn {
+  text: string
+  calls: ToolCall[]
+  /** the model's turn as the provider gave it (sent back unchanged) */
+  raw: unknown
+  stop: 'done' | 'tools'
+  ms: number
+}
+export interface ConverseRequest {
+  model: string
+  effort?: string
+  system: string
+  messages: ToolMessage[]
+  tools: ToolDef[]
+  signal?: AbortSignal
+  timeoutMs?: number
+}
+
+const parseArgs = (s: unknown): Record<string, unknown> => {
+  if (s && typeof s === 'object') return s as Record<string, unknown>
+  try {
+    const j = JSON.parse(String(s || '{}'))
+    return j && typeof j === 'object' ? j : {}
+  } catch {
+    return {}
+  }
+}
+
+/** One turn of a model with tools, with a person's own key: its text, and the tools it calls. */
+export async function converseWithKey(k: ProviderKey, req: ConverseRequest, http: typeof fetch = fetch): Promise<ToolTurn> {
+  const started = Date.now()
+  if (!req.model || !SAFE.test(req.model)) throw new ModelError('choose a model', 'bad_request')
+  if (k.provider === 'anthropic') {
+    const { default: Anthropic } = await import('@anthropic-ai/sdk')
+    const client = new Anthropic({ apiKey: k.apiKey, maxRetries: 2, timeout: req.timeoutMs ?? 600_000, fetch: http })
+    const effort = req.effort && ['low', 'medium', 'high', 'xhigh', 'max'].includes(req.effort) ? (req.effort as 'low' | 'medium' | 'high' | 'xhigh' | 'max') : undefined
+    const messages = req.messages.map((m) =>
+      m.role === 'user'
+        ? { role: 'user' as const, content: m.text }
+        : m.role === 'assistant'
+          ? { role: 'assistant' as const, content: m.raw as any }
+          : { role: 'user' as const, content: m.results.map((r) => ({ type: 'tool_result' as const, tool_use_id: r.id, content: r.text || '(empty)', ...(r.error ? { is_error: true } : {}) })) },
+    )
+    const params: any = {
+      model: req.model,
+      max_tokens: 32_000,
+      system: req.system,
+      messages,
+      tools: req.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters })),
+      ...(effort ? { output_config: { effort } } : {}),
+    }
+    let msg: any
+    try {
+      msg = FALLBACK_MODELS.test(req.model)
+        ? await client.beta.messages.stream({ ...params, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' }, { signal: req.signal }).finalMessage()
+        : await client.messages.stream(params, { signal: req.signal }).finalMessage()
+    } catch (err) {
+      throw keyError(err)
+    }
+    if (msg.stop_reason === 'refusal') throw new ModelError('the model declined this request', 'refused')
+    const blocks = (msg.content ?? []) as Array<any>
+    const calls = blocks.filter((b) => b.type === 'tool_use').map((b) => ({ id: String(b.id), name: String(b.name), args: parseArgs(b.input) }))
+    const text = blocks.filter((b) => b.type === 'text').map((b) => String(b.text ?? '')).join('\n').trim()
+    return { text, calls, raw: blocks, stop: calls.length ? 'tools' : 'done', ms: Date.now() - started }
+  }
+  // OpenAI and servers like it
+  const messages: any[] = [{ role: 'system', content: req.system }]
+  for (const m of req.messages) {
+    if (m.role === 'user') messages.push({ role: 'user', content: m.text })
+    else if (m.role === 'assistant') messages.push({ role: 'assistant', content: m.text || null, ...(m.calls.length ? { tool_calls: m.calls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args) } })) } : {}) })
+    else for (const r of m.results) messages.push({ role: 'tool', tool_call_id: r.id, content: r.text || '(empty)' })
+  }
+  const body: Record<string, unknown> = {
+    model: req.model,
+    messages,
+    tools: req.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } })),
+    stream: true,
+  }
+  if (req.effort) body.reasoning_effort = req.effort
+  const signal = req.signal ? AbortSignal.any([req.signal, AbortSignal.timeout(req.timeoutMs ?? 600_000)]) : AbortSignal.timeout(req.timeoutMs ?? 600_000)
+  let r: Response
+  try {
+    r = await http(baseOf(k) + '/chat/completions', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + k.apiKey }, body: JSON.stringify(body), signal })
+  } catch (err) {
+    if ((err as Error)?.name === 'TimeoutError') throw new ModelError('the model took too long', 'timeout')
+    throw new ModelError(String((err as Error)?.message ?? err), 'unreachable')
+  }
+  if (r.status === 401 || r.status === 403) throw new ModelError('the key was refused', 'auth')
+  if (!r.ok) {
+    const j: any = await r.json().catch(() => ({}))
+    throw new ModelError(String(j.error?.message ?? j.error ?? r.status).slice(0, 300), r.status === 429 ? 'rate_limited' : 'model_error')
+  }
+  const raw = await r.text()
+  let text = ''
+  const parts = new Map<number, { id: string; name: string; args: string }>()
+  const take = (choice: any) => {
+    const d = choice?.delta ?? choice?.message ?? {}
+    if (typeof d.content === 'string') text += d.content
+    for (const tc of Array.isArray(d.tool_calls) ? d.tool_calls : []) {
+      const i = typeof tc.index === 'number' ? tc.index : parts.size
+      const cur = parts.get(i) ?? { id: '', name: '', args: '' }
+      if (tc.id) cur.id = String(tc.id)
+      if (tc.function?.name) cur.name += String(tc.function.name)
+      if (tc.function?.arguments) cur.args += typeof tc.function.arguments === 'string' ? tc.function.arguments : JSON.stringify(tc.function.arguments)
+      parts.set(i, cur)
+    }
+  }
+  let whole: any = null
+  try {
+    whole = JSON.parse(raw)
+  } catch {
+    whole = null
+  }
+  if (whole) {
+    if (whole.error) throw new ModelError(String(whole.error?.message ?? whole.error).slice(0, 300), 'model_error')
+    take(whole.choices?.[0])
+  } else
+    for (const line of raw.split('\n')) {
+      const t = line.trim()
+      if (!t.startsWith('data:')) continue
+      const d = t.slice(5).trim()
+      if (!d || d === '[DONE]') continue
+      let j: any
+      try {
+        j = JSON.parse(d)
+      } catch {
+        continue
+      }
+      if (j.error) throw new ModelError(String(j.error?.message ?? j.error).slice(0, 300), 'model_error')
+      take(j.choices?.[0])
+    }
+  const calls = [...parts.entries()].sort((a, b) => a[0] - b[0]).map(([i, c]) => ({ id: c.id || `call_${i}`, name: c.name, args: parseArgs(c.args) }))
+  return { text: text.trim(), calls, raw: null, stop: calls.length ? 'tools' : 'done', ms: Date.now() - started }
 }

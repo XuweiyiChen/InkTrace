@@ -1,0 +1,43 @@
+% Technical and credentials volume. The project, the bidder, the prices and the list of requirements are in bid/, shared by all three volumes.
+\documentclass[a4paper,11pt]{article}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage[hidelinks]{hyperref}
+\input{bid/fields}
+\setlength{\parskip}{0.4em}
+\setlength{\parindent}{0pt}
+
+\begin{document}
+\BidCover{Technical and Credentials}
+\tableofcontents
+\newpage
+
+\section{Scoring index}\Req{C1}
+\BidScoreIndex
+
+\section{Power of attorney}\Req{C2}
+I, \BidLegalRep, legal representative of \BidBidder, appoint \BidDelegate\ (\BidDelegateTitle) to act for us in the tender ``\BidProject'' (No.~\BidNo) of \BidBuyer: to sign, clarify, submit, withdraw and amend our bid, and to sign the contract. Valid for \BidValidity.
+
+\vspace{2em}
+Bidder (seal): \underline{\hspace{6cm}}
+
+Legal representative (signature): \underline{\hspace{4.5cm}}
+
+Date: \underline{\hspace{4cm}}
+
+\section{Responses to the mandatory terms}
+\BidResponses{mandatory}
+
+\section{Technical proposal}
+\subsection{Real-time editing}\Req{T1}
+(How the requirement is met.)
+
+\subsection{Review of changes}\Req{T2}
+(How the requirement is met.)
+
+\subsection{Overall design}\Req{S2}
+(The proposal.)\ReqEnd{S2}
+
+\section{Company and references}\Req{S1}
+(Size and references. Scans of licenses and certificates can be inserted from the library, as \verb|\BidMaterial{materials/license.pdf}|.)
+
+\end{document}

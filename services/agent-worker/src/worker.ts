@@ -28,6 +28,15 @@ export interface WorkerTask {
   epoch: number
   /** where a long task stood when its last worker stopped: it goes on from there */
   state?: Record<string, unknown> | null
+  /** this person's copy of this paper, for an agent that works in one */
+  workspace?: string
+}
+/** What an agent that works in a copy of the paper is told (POST /v1/tasks/:id/brief). */
+export interface Brief {
+  system: string
+  prompt: string
+  tools: Array<{ name: string; description: string; inputSchema: Record<string, unknown>; workspace?: boolean }>
+  mode: 'review' | 'direct'
 }
 
 /** What a person's own agent knows: their papers, its conversation with them, their preferences. */
@@ -135,6 +144,10 @@ export interface WorkerApi {
   remember?(taskId: string, items: string[]): Promise<void>
   /** the agent's tools for looking at a paper (any file, the conversation), run by the server; null: a server without them */
   look?(taskId: string, actions: LookAction[], docId?: string): Promise<string[] | null>
+  /** an agent that works in a copy of the paper: its instructions and the request (null: a server without them) */
+  brief?(taskId: string, body: { runner: string; resumed: boolean; since_task?: string }): Promise<Brief>
+  /** one of InkTrace's tools, for such an agent (`workspace`: its copy of the text files) */
+  tool?(taskId: string, name: string, args: Record<string, unknown>, workspace?: Record<string, string>): Promise<{ text: string; error: boolean }>
   /** the agent's notes on the paper, as it finishes (`baseRev`: the ones it was shown) */
   saveNotes?(taskId: string, baseRev: number, text: string): Promise<{ saved: boolean; rev?: number; reason?: string }>
   /** decisions on proposals the requester asked for in words: a card to confirm (`text` goes with it) */
@@ -339,6 +352,8 @@ export function httpApi(serverUrl: string, token: string, hooks: { onClaim?: (re
         (err) => (/: 404 /.test(String(err?.message)) ? null : Promise.reject(err)),
       ),
     saveNotes: async (taskId, baseRev, text) => call(`/v1/tasks/${taskId}/notes`, { base_rev: baseRev, text }),
+    brief: async (taskId, body) => call(`/v1/tasks/${taskId}/brief`, body),
+    tool: async (taskId, name, args, workspace) => call(`/v1/tasks/${taskId}/tool`, { name, args, ...(workspace ? { workspace } : {}) }),
     plan: async (taskId, items, text) => call(`/v1/tasks/${taskId}/plan`, { items, text }),
     tryDraft: async (taskId, edits, files) => call(`/v1/tasks/${taskId}/try`, { edits, files }),
     tryPage: async (taskId, page) => call(`/v1/tasks/${taskId}/try/pages/${page}`),

@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { createSources } from '@inktrace/models'
 import { runLoop } from './loop'
+import { useSourceMcp } from './mcp-command'
 import { httpApi, yjsRuntime } from './worker'
 
 const envFile = fileURLToPath(new URL('../../../.env', import.meta.url))
@@ -18,10 +19,11 @@ const log = (msg: string, extra?: Record<string, unknown>) => console.log(JSON.s
 const api = httpApi(serverUrl, token)
 const runtime = yjsRuntime(serverUrl.replace(/^http/, 'ws') + '/v1/rooms')
 const models = createSources()
+useSourceMcp()
 
 let stopping = false
 for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, () => (stopping = true))
 
 log('agent worker started', { serverUrl, stepMs })
-await runLoop({ api, runtime, models, stepMs, log, stopping: () => stopping })
+await runLoop({ api, runtime, models, stepMs, log, stopping: () => stopping, connection: { server: serverUrl, token }, workRoot: process.env.INKTRACE_AGENT_WORK || undefined })
 log('agent worker stopped')

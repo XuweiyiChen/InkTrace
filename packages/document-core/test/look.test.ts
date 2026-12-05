@@ -20,7 +20,8 @@ describe('the files', () => {
     expect(readLines(texts, 'nope.tex', 1, 2)).toContain('no such file')
   })
   it('knows which files it can read as text', () => {
-    expect(['a.docx', 'b.ODT', 'c.pdf', 'd.png', 'e.doc'].map(readableKind)).toEqual(['docx', 'odt', 'pdf', null, null])
+    expect(['a.docx', 'b.ODT', 'c.pdf', 'd.png', 'e.doc', 'f.xls'].map(readableKind)).toEqual(['docx', 'odt', 'pdf', null, 'doc', null])
+    expect(fileKindText('标书.doc')).toBe('Word document (old .doc)')
     expect(fileKindText('x.docx')).toBe('Word document')
     expect(fileKindText('fig.png', 'image/png')).toBe('image')
     expect(fileKindText('data.bin', 'application/octet-stream')).toBe('application/octet-stream')

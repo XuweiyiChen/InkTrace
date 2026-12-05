@@ -58,7 +58,22 @@ import {
   sizeText,
   type LookText,
   type LookMessage,
+  PLOT_PY,
+  figureOf,
+  BID_FIELDS,
+  BID_INFO,
+  BID_PRICES,
+  BID_REQUIREMENTS,
+  readInfo,
+  readPrices,
+  readRequirements,
+  reqAnchors,
+  parseJson,
+  withBidFiles,
 } from '@inktrace/document-core'
+import { AGENT_TOOLS, compileReport, proposalLine, workspaceBrief, workspaceSystem, type Runner } from './agent-brief'
+import { checkBid, type CheckInput } from './bidcheck'
+import { countMarks, extractRequirements, rowsOf } from './tender'
 import * as Y from 'yjs'
 import { PROVIDERS, effortsOf, keyVendor, listKeyModels, type KeyProvider, type ModelSources } from '@inktrace/models'
 import { BlobStore, mimeOf } from './blobs'
@@ -69,7 +84,7 @@ import { texLang } from './texlang'
 import { type Intent, asksForHelp, parseIntent } from './intent'
 import { L, LocalMsg, MsgError, render, requestLang } from './i18n'
 import { MATCH_THRESHOLD, checkPhoto, cosine, type FaceVerifier } from './face'
-import { ROLES, type ChatMessage, type DecisionPlan, type NewProposal, type PaperNotes, type Proposal, type SignatureRow, type DocumentRow, type GithubLink, type ProjectRow, type Role, type SessionKind, type SessionRow, type Store, type Task, type TaskStatus } from './store/types'
+import { LIBRARY_KINDS, ROLES, type AgentSkill, type LibraryItem, type ChatMessage, type DecisionPlan, type NewProposal, type PaperNotes, type Proposal, type SignatureRow, type DocumentRow, type GithubLink, type ProjectRow, type Role, type SessionKind, type SessionRow, type Store, type Task, type TaskStatus } from './store/types'
 
 export interface AppConfig {
   secret: string
@@ -86,6 +101,8 @@ export interface AppConfig {
   fastPreview?: boolean
   texBin?: string | null
   pandoc?: string
+  /** LibreOffice, to import old Word files (.doc) */
+  soffice?: string | null
   /** Python with matplotlib, for figures (scripts/setup-figures.sh) */
   figurePython?: string | null
   sandbox?: 'bwrap' | 'none'
@@ -201,10 +218,11 @@ const TEMPLATES: Record<Template, { project: LocalMsg; doc: LocalMsg | null }> =
   sample: { project: L('示例：协作写作中的修改追踪'), doc: L('协作写作中的修改追踪') },
   blank: { project: L('未命名项目'), doc: null },
   contract: { project: L('示例：技术服务合同'), doc: L('技术服务合同') },
-  bid: { project: L('示例：投标文件（投标函）'), doc: L('投标文件') },
+  bid: { project: L('示例：投标文件（三卷）'), doc: L('投标文件') },
 }
 const DOC_ID = /^[A-Za-z0-9]+$/
-const MAX_UPLOAD = 100 * 1024 * 1024
+// a bid's technical volume with its scans can be a few hundred megabytes
+const MAX_UPLOAD = 400 * 1024 * 1024
 const MAX_FILES = 2000
 
 interface ProjectFiles {
@@ -302,6 +320,7 @@ export function createApp(store: Store, cfg: AppConfig) {
       assetsDir: cfg.assetsDir,
       compileTimeoutMs: cfg.compileTimeoutMs,
       figurePython: cfg.figurePython ?? null,
+      soffice: cfg.soffice ?? null,
       fastPreview: cfg.fastPreview,
       log,
     })
@@ -572,7 +591,7 @@ export function createApp(store: Store, cfg: AppConfig) {
     if (!taken.has(want)) return want
     for (let n = 2; ; n++) if (!taken.has(`${want} (${n})`)) return `${want} (${n})`
   }
-  const titleFrom = (filename: string, lang: string) => cleanName(filename.replace(/\.(docx|zip|tex)$/i, '')) || render(L('未命名项目'), lang)
+  const titleFrom = (filename: string, lang: string) => cleanName(filename.replace(/\.(docx|doc|zip|tex)$/i, '')) || render(L('未命名项目'), lang)
   const looksLikeZip = (b: Buffer) => b.length > 4 && b[0] === 0x50 && b[1] === 0x4b && b[2] === 0x03 && b[3] === 0x04
 
   /** A template in the reader's language: Chinese ones for Chinese, English ones (`<name>-en`) otherwise; a blank project in any language. */
@@ -617,6 +636,10 @@ export function createApp(store: Store, cfg: AppConfig) {
       }
     }
     await walk('')
+    // a bid: its first volume is the main file
+    const info = out.texts.find((t) => t.path === BID_INFO)
+    if (info) out.main = readInfo(parseJson(info.text).value).volumes[0]?.file ?? out.main
+    else if (!out.texts.some((t) => t.path === out.main)) out.main = pickMain(out.texts)?.path ?? out.main
     return out
   }
 
@@ -628,7 +651,16 @@ export function createApp(store: Store, cfg: AppConfig) {
       if (text === null) throw new HttpError(400, L('.tex 文件不是 UTF-8 编码'))
       return { texts: [{ path: 'main.tex', text }], blobs: [], main: 'main.tex', compiler: guessCompiler(text), warnings: [] }
     }
-    if (!looksLikeZip(bytes)) throw new HttpError(400, L('请上传 .docx、.zip（LaTeX 项目）或 .tex 文件'))
+    // an old Word file (.doc): made a .docx first (LibreOffice), then read like one
+    if (lower.endsWith('.doc') || (bytes.length > 8 && bytes.subarray(0, 8).equals(Buffer.from('d0cf11e0a1b11ae1', 'hex')))) {
+      try {
+        bytes = await tex.docToDocx(bytes)
+      } catch (err: any) {
+        if (err instanceof MsgError) throw new HttpError(400, err.msg)
+        throw err
+      }
+    }
+    if (!looksLikeZip(bytes)) throw new HttpError(400, L('请上传 .docx、.doc、.zip（LaTeX 项目）或 .tex 文件'))
     if (lower.endsWith('.zip')) return filesFromZip(bytes)
     try {
       return await tex.docxToLatex(bytes)
@@ -1676,12 +1708,52 @@ export function createApp(store: Store, cfg: AppConfig) {
     return withLock('docx:' + doc.id, async () => {
       const ref = await sourceFile(doc)
       try {
-        const out = await tex.latexToDocx(doc.id, snapshot(room.doc), blobs, ref && ref.endsWith('.docx') ? ref : null)
-        return { __file: { path: out, name: `${doc.title}.docx`, type: DOCX, cleanup: true } }
+        // ?main=: one volume of a bid
+        const snap = volumeSnap(room, ctx.query.get('main'))
+        const out = await tex.latexToDocx(doc.id, snap, blobs, ref && ref.endsWith('.docx') ? ref : null, { aux: await auxOf(doc.id, snap) })
+        return { __file: { path: out, name: `${doc.title}${snap.main !== mainFile(room.doc)?.path ? ' · ' + volumeTitle(room, snap.main) : ''}.docx`, type: DOCX, cleanup: true } }
       } catch (err: any) {
         throw new HttpError(422, err instanceof MsgError ? err.msg : String(err?.message ?? err).slice(0, 400))
       }
     })
+  })
+
+  /** the project as typeset with another main file (a volume of a bid), if it is one of its text files */
+  function volumeSnap(room: Room, main: string | null) {
+    const snap = snapshot(room.doc)
+    if (main && snap.texts.some((t) => t.path === main && /\.tex$/i.test(t.path))) snap.main = main
+    return snap
+  }
+  const volumeTitle = (room: Room, file: string | null) => bidData(room).info?.volumes.find((v) => v.file === file)?.title || (file ?? '').replace(/\.tex$/i, '')
+  /** the .aux of a typeset run of this text (typeset now if there is none): pages and numbers for Word */
+  async function auxOf(docId: string, snap: ReturnType<typeof snapshot>) {
+    const r = await tex.compile(docId + (snap.main === null ? '' : '.v' + createHash('sha256').update(snap.main).digest('hex').slice(0, 6)), snap, blobs).catch(() => null)
+    return r?.pdf ? readFile(r.pdf.replace(/\.pdf$/, '.aux'), 'utf8').catch(() => null) : null
+  }
+  /** Every volume of a bid, as PDF and as Word, in one .zip. */
+  on('GET', '/v1/docs/:docId/export/bid', async (ctx): Promise<BytesReply> => {
+    await onDoc(ctx, ctx.params.docId, 'view', { query: true })
+    const { doc, room } = await readyRoom(ctx.params.docId)
+    const info = bidData(room).info
+    if (!info?.volumes.length) throw new HttpError(404, L('这个项目不是标书（没有 bid/info.json）'))
+    await syncFigures(room, null).catch(() => [])
+    const ref = await sourceFile(doc)
+    const files: Record<string, Uint8Array> = {}
+    for (const v of info.volumes) {
+      const snap = volumeSnap(room, v.file)
+      if (snap.main !== v.file) continue
+      const name = cleanName(v.title || v.file.replace(/\.tex$/i, '')) || 'volume'
+      const r = await tex.compile(doc.id + '.v' + createHash('sha256').update(v.file).digest('hex').slice(0, 6), snap, blobs).catch(() => null)
+      if (r?.pdf) files[`${name}.pdf`] = new Uint8Array(await readFile(r.pdf))
+      const aux = r?.pdf ? await readFile(r.pdf.replace(/\.pdf$/, '.aux'), 'utf8').catch(() => null) : null
+      const docx = await tex.latexToDocx(doc.id, snap, blobs, ref && ref.endsWith('.docx') ? ref : null, { aux }).catch(() => null)
+      if (docx) {
+        files[`${name}.docx`] = new Uint8Array(await readFile(docx))
+        await unlink(docx).catch(() => {})
+      }
+    }
+    if (!Object.keys(files).length) throw new HttpError(422, L('没有一卷编译成功'))
+    return { __bytes: { data: Buffer.from(zipSync(files)), name: `${doc.title}.zip`, type: 'application/zip' } }
   })
 
   on('GET', '/v1/docs/:docId/export/zip', async (ctx): Promise<BytesReply> => {
@@ -2568,6 +2640,125 @@ export function createApp(store: Store, cfg: AppConfig) {
     return await signatureView(doc.id, room)
   })
 
+  // ---- a bid (标书): its data (project, prices, what the tender asks for), a first list of
+  // requirements from the tender, and the check before it goes out
+  /** the bid's data files, read (and which of them are not valid JSON) */
+  function bidData(room: Room, copy?: Map<string, string>) {
+    // the agent's copy where it sent one
+    const textOf = (p: string) => {
+      if (copy?.size) return copy.get(p)
+      const f = fileByPath(room.doc, p)
+      return f?.text ? f.text.toString() : undefined
+    }
+    const broken: Array<{ path: string; error: string }> = []
+    const read = <T,>(p: string, as: (v: any) => T): T | null => {
+      const t = textOf(p)
+      if (t === undefined) return null
+      const j = parseJson(t)
+      if (j.error) broken.push({ path: p, error: j.error })
+      return as(j.value)
+    }
+    const info = read(BID_INFO, readInfo)
+    const prices = read(BID_PRICES, readPrices)
+    const reqs = read(BID_REQUIREMENTS, readRequirements)
+    const materials = read('bid/materials.json', (v: any) => (Array.isArray(v) ? v : []).map((m: any) => ({ path: String(m?.path ?? ''), title: String(m?.title ?? ''), expires_at: m?.expires_at ? String(m.expires_at) : null, item: m?.item ? String(m.item) : null })))
+    return { info, prices, reqs, materials: materials ?? [], broken }
+  }
+  /** a tender in the project, as rows of text (Word, old .doc, PDF, or a text file) */
+  async function tenderRows(room: Room, p: string) {
+    const f = listFiles(room.doc).find((x) => x.path === p)
+    if (!f) return null
+    if (f.kind === 'text') return rowsOf(fileById(room.doc, f.id)!.text!.toString(), 'text')
+    const kind = readableKind(f.path)
+    if (!kind) return null
+    return rowsOf(await blobText(f.hash, kind), kind === 'doc' ? 'doc' : kind === 'pdf' ? 'text' : 'latex')
+  }
+  on('GET', '/v1/docs/:docId/bid', async (ctx) => {
+    await onDoc(ctx, ctx.params.docId, 'view')
+    const { room } = await readyRoom(ctx.params.docId)
+    const d = bidData(room)
+    if (!d.info) return { bid: null }
+    const snap = snapshot(room.doc)
+    const main = mainFile(room.doc)?.path ?? null
+    return {
+      bid: {
+        ...d,
+        anchors: Object.fromEntries(reqAnchors(snap.texts)),
+        volumes: d.info.volumes.map((v) => ({ ...v, exists: !!fileByPath(room.doc, v.file)?.text, main: v.file === main })),
+        tenders: listFiles(room.doc).filter((f) => readableKind(f.path) || (f.kind === 'text' && /\.(txt|md)$/i.test(f.path))).map((f) => f.path),
+      },
+    }
+  })
+  /** A first list of what a tender in the project asks for (nothing is written: the page adds what the person keeps). */
+  on('POST', '/v1/docs/:docId/bid/extract', async (ctx) => {
+    await onDoc(ctx, ctx.params.docId, 'edit')
+    const { room } = await readyRoom(ctx.params.docId)
+    const body = (await ctx.body()) ?? {}
+    const rows = await tenderRows(room, String(body.path ?? '')).catch((err) => {
+      throw new HttpError(400, L('读不了这个文件：{0}', String((err as Error)?.message ?? err).slice(0, 200)))
+    })
+    if (!rows) throw new HttpError(404, L('项目里没有这个招标文件'))
+    return { items: extractRequirements(rows), marks: countMarks(rows) }
+  })
+  /** The check before the bid goes out; `compile`: typeset each volume too. */
+  on('POST', '/v1/docs/:docId/bid/check', async (ctx) => {
+    await onDoc(ctx, ctx.params.docId, 'view')
+    const { doc, room } = await readyRoom(ctx.params.docId)
+    const body = (await ctx.body()) ?? {}
+    const findings = await bidCheck(doc.id, room, body.compile === true, new Map())
+    if (!findings) throw new HttpError(404, L('这个项目不是标书（没有 bid/info.json）'))
+    return { findings: findings.map((f) => ({ level: f.level, code: f.code, text: render(f.msg, ctx.lang), path: f.path ?? null, line: f.line ?? null, req: f.req ?? null })), compiled: body.compile === true }
+  })
+  /** The check, on the paper or on the agent's copy of it (`copy`); null: not a bid. */
+  async function bidCheck(docId: string, room: Room, compile: boolean, copy: Map<string, string>) {
+    const d = bidData(room, copy)
+    if (!d.info) return null
+    const snap = snapshot(room.doc)
+    if (copy.size) {
+      snap.texts = snap.texts.filter((x) => x.path !== BID_FIELDS || copy.has(BID_FIELDS))
+      for (const [p, text] of copy) {
+        const f = snap.texts.find((x) => x.path === p)
+        if (f) f.text = text
+        else snap.texts.push({ path: p, text })
+      }
+      withBidFiles(snap)
+    }
+    const src = d.reqs?.source ? await tenderRows(room, d.reqs.source).catch(() => null) : null
+    const spots = (await signatureView(docId, room)).spots
+    let compiles: CheckInput['compiles'] = null
+    if (compile) {
+      await syncFigures(room, null).catch(() => [])
+      compiles = await Promise.all(
+        d.info.volumes
+          .filter((v) => snap.texts.some((t) => t.path === v.file))
+          .map(async (v, i) => {
+            const r = await tex.compile(`${docId}.bid${i}`, { ...snap, main: v.file }, blobs).catch(() => null)
+            return {
+              file: v.file,
+              title: v.title,
+              ok: !!r?.ok,
+              pages: r ? pagesInLog(r.log) : null,
+              errors: r ? r.issues.filter((x) => x.level === 'error').length : 1,
+              undefinedRefs: r ? (r.log.match(/Reference `[^']*' on page \d+ undefined/g) ?? []).length : 0,
+            }
+          }),
+      )
+    }
+    return checkBid({
+      texts: snap.texts,
+      info: d.info,
+      prices: d.prices,
+      reqs: d.reqs,
+      broken: d.broken,
+      tender: src && d.reqs ? { path: d.reqs.source, marks: countMarks(src) } : null,
+      // dates fill in as people sign
+      spots: spots.filter((x) => x.kind !== 'date').map((x) => ({ path: x.path, line: x.line, label: x.label, signed: !!x.signed })),
+      compiles,
+      materials: d.materials,
+      now: new Date(),
+    })
+  }
+
   on('POST', '/v1/docs/:docId/sign', async (ctx) => {
     const u = (await onDoc(ctx, ctx.params.docId, 'sign')).u!
     const { doc, room } = await readyRoom(ctx.params.docId)
@@ -2774,11 +2965,14 @@ export function createApp(store: Store, cfg: AppConfig) {
       } else if (!asksForHelp(text)) {
         // decisions asked for in words: confirmed in the chat first, unless this person said to go ahead
         const decide = body.decide === 'auto' ? 'auto' : 'confirm'
-        const t = await createModelTask(doc, u, 'edit', { instruction: text, mode, lang: ctx.lang, scope: scopeOf(room, body.scope), issue: issueOf(body.issue), decide, ...(attachments.length ? { attachments } : {}) }, text, pickOf(body))
+        const t = await createModelTask(doc, u, 'edit', { instruction: text, mode, lang: ctx.lang, scope: scopeOf(room, body.scope), issue: issueOf(body.issue), decide, ...(attachments.length ? { attachments } : {}), ...(body.fresh === true ? { fresh: true } : {}) }, text, pickOf(body))
         if (!t) reply = await say(L('还没有可用的模型：在头像菜单「我的连接」里加一把自己的 key，或者在你的电脑上启动 agent。在那之前我只能查找替换，例如“方法 → 分析框架”。'))
         else {
           const how = mode === 'review' ? L('改动会先作为提议标在源稿里，等你逐处审阅。') : L('改动会直接写进源稿，你可以随时停止或撤回。')
-          reply = await say(L('好的，我请 {0} 来做。{1}{2}', modelLabel(t), how, whereText(t)), t.id)
+          // the same model, the same place and the same mode as last time: where the text goes was said already
+          const prev = (await store.listTasks(doc.id)).filter((x) => x.id !== t.id && x.kind === 'edit' && x.created_by === u.uid).sort((a, b) => (a.created_at < b.created_at ? 1 : -1))[0]
+          const same = !!prev && modelLabel(prev) === modelLabel(t) && prev.params.where === t.params.where && prev.params.mode === mode
+          reply = await say(same ? L('好的，我请 {0} 来做。{1}{2}', modelLabel(t), '', '') : L('好的，我请 {0} 来做。{1}{2}', modelLabel(t), how, whereText(t)), t.id)
         }
       } else if (await defaultChoice(doc, u)) {
         reply = await say(
@@ -2812,6 +3006,145 @@ export function createApp(store: Store, cfg: AppConfig) {
   })
 
   // ---- what the agent keeps in mind for a person, in all their papers
+  // ---- a person's library for bids: scans and PDFs (licences, certificates, test reports,
+  // contracts, CVs) and pieces of text, kept to use again, with the dates they expire
+  const LIB_MAX = 60 * 1024 * 1024
+  const dateOrNull = (v: unknown) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v.trim()) ? v.trim() : null)
+  const libKind = (v: unknown): LibraryItem['kind'] => (LIBRARY_KINDS.includes(v as LibraryItem['kind']) ? (v as LibraryItem['kind']) : 'other')
+  const libView = (x: LibraryItem) => ({ ...x, user_id: undefined, file: !!x.sha256 })
+  on('GET', '/v1/me/library', async (ctx) => ({ items: (await store.listLibrary((await user(ctx)).uid)).map(libView) }))
+  /** A file into the library (the body is its bytes; ?filename=…&title=…&kind=…&expires=YYYY-MM-DD), or a piece of text (JSON). */
+  on('POST', '/v1/me/library', async (ctx) => {
+    const u = await user(ctx)
+    const q = ctx.query
+    if ((ctx.req.headers['content-type'] ?? '').includes('application/json')) {
+      const body = (await ctx.body()) ?? {}
+      const text = String(body.text ?? '').trim()
+      if (!text || text.length > 200_000) throw new HttpError(400, L('文字需要 1 到 {0} 个字符', 200000))
+      const item = await store.addLibraryItem({ id: rid('lib'), user_id: u.uid, title: String(body.title ?? '').trim().slice(0, 200) || text.slice(0, 40), kind: 'text', sha256: null, bytes: 0, mime: null, filename: null, text, issued_at: dateOrNull(body.issued_at), expires_at: dateOrNull(body.expires_at), note: String(body.note ?? '').slice(0, 2000) })
+      return { item: libView(item) }
+    }
+    const filename = cleanName(String(q.get('filename') ?? '')) || 'file'
+    let bytes: Buffer = await ctx.raw(LIB_MAX)
+    if (!bytes.length) throw new HttpError(400, L('文件是空的'))
+    let mime = mimeOf(filename)
+    if (!/^(image\/(png|jpeg)|application\/pdf)$/.test(mime)) throw new HttpError(400, L('资料库收 PDF、PNG 和 JPG 文件'))
+    // a large scan, smaller: what a printed page needs
+    const small = await tex.compressImage(bytes, mime).catch(() => ({ bytes, mime }))
+    bytes = small.bytes
+    mime = small.mime
+    const put = await blobs.put(bytes)
+    const item = await store.addLibraryItem({
+      id: rid('lib'),
+      user_id: u.uid,
+      title: String(q.get('title') ?? '').trim().slice(0, 200) || filename.replace(/\.[a-z0-9]+$/i, ''),
+      kind: libKind(q.get('kind')),
+      sha256: put.sha256,
+      bytes: put.bytes,
+      mime,
+      filename: mime === 'image/jpeg' ? filename.replace(/\.(png|jpe?g)$/i, '') + '.jpg' : filename,
+      text: null,
+      issued_at: dateOrNull(q.get('issued')),
+      expires_at: dateOrNull(q.get('expires')),
+      note: String(q.get('note') ?? '').slice(0, 2000),
+    })
+    log('library item added', { uid: u.uid, kind: item.kind, bytes: put.bytes })
+    return { item: libView(item) }
+  })
+  on('POST', '/v1/me/library/:id', async (ctx) => {
+    const u = await user(ctx)
+    const body = (await ctx.body()) ?? {}
+    const patch: Parameters<Store['updateLibraryItem']>[2] = {}
+    if (typeof body.title === 'string') patch.title = body.title.trim().slice(0, 200) || '…'
+    if (body.kind !== undefined) patch.kind = libKind(body.kind)
+    if (typeof body.text === 'string') patch.text = body.text.slice(0, 200_000)
+    if (body.issued_at !== undefined) patch.issued_at = dateOrNull(body.issued_at)
+    if (body.expires_at !== undefined) patch.expires_at = dateOrNull(body.expires_at)
+    if (typeof body.note === 'string') patch.note = body.note.slice(0, 2000)
+    const item = await store.updateLibraryItem(u.uid, ctx.params.id, patch)
+    if (!item) throw new HttpError(404, L('资料库里没有这一项'))
+    return { item: libView(item) }
+  })
+  on('POST', '/v1/me/library/:id/delete', async (ctx) => {
+    const u = await user(ctx)
+    await store.deleteLibraryItem(u.uid, ctx.params.id)
+    return { ok: true }
+  })
+  on('GET', '/v1/me/library/:id/file', async (ctx) => {
+    const u = await user(ctx)
+    const item = (await store.listLibrary(u.uid)).find((x) => x.id === ctx.params.id)
+    if (!item?.sha256) throw new HttpError(404, L('资料库里没有这一项'))
+    return { __file: { path: blobs.file(item.sha256), name: item.filename ?? item.title, type: item.mime ?? 'application/octet-stream', inline: ctx.query.get('download') !== '1' } }
+  })
+  /**
+   * A library item into a project: a file goes to materials/ (one system write) and is listed in
+   * bid/materials.json with the date it expires, so the bid check can warn; back comes the LaTeX
+   * that puts it in the text. A piece of text comes back as it is.
+   */
+  async function insertMaterial(docId: string, uid: string, itemId: string) {
+    const item = (await store.listLibrary(uid)).find((x) => x.id === itemId)
+    if (!item) throw new HttpError(404, L('资料库里没有这一项'))
+    if (!item.sha256) return { text: item.text ?? '', path: null, latex: null }
+    const { room } = await readyRoom(docId)
+    const ext = item.mime === 'application/pdf' ? 'pdf' : item.mime === 'image/png' ? 'png' : 'jpg'
+    const base = (cleanName(item.title) || 'material').replace(/[\\/:*?"<>|\s]+/g, '-').slice(0, 60)
+    let p = `materials/${base}.${ext}`
+    for (let n = 2; fileByPath(room.doc, p) && fileByPath(room.doc, p)!.blob?.sha256 !== item.sha256; n++) p = `materials/${base}-${n}.${ext}`
+    const listed = (() => {
+      const t = fileByPath(room.doc, 'bid/materials.json')?.text?.toString()
+      const j = t ? parseJson(t).value : null
+      return Array.isArray(j) ? (j as any[]) : []
+    })()
+    const entry = { path: p, item: item.id, title: item.title, kind: item.kind, expires_at: item.expires_at }
+    const next = [...listed.filter((m) => m?.path !== p), entry]
+    const sess = await newSession(room.docId, 'system', uid, null, 'lib:' + item.id)
+    try {
+      room.applyAs(sess, (y) => {
+        if (!fileByPath(y, p)) createBlobFile(y, p, { sha256: item.sha256!, bytes: item.bytes, mime: item.mime ?? 'application/octet-stream' })
+        const json = JSON.stringify(next, null, 2) + '\n'
+        const m = fileByPath(y, 'bid/materials.json')
+        if (m?.text) {
+          if (m.text.toString() !== json) {
+            m.text.delete(0, m.text.length)
+            m.text.insert(0, json)
+          }
+        } else createTextFile(y, 'bid/materials.json', json)
+      })
+      await room.flush()
+    } finally {
+      await revoke(room, [sess.id])
+    }
+    return { text: null, path: p, latex: `\\BidMaterial{${p}}` }
+  }
+  on('POST', '/v1/docs/:docId/library/:id', async (ctx) => {
+    const u = (await onDoc(ctx, ctx.params.docId, 'edit')).u!
+    return insertMaterial(ctx.params.docId, u.uid, ctx.params.id)
+  })
+
+  // ---- skills the agent proposed: used once the person approves them
+  const skillView = (x: AgentSkill) => ({ id: x.id, name: x.name, description: x.description, body: x.body, status: x.status, uses: x.uses, updated_at: x.updated_at })
+  on('GET', '/v1/me/skills', async (ctx) => ({ skills: (await store.listSkills((await user(ctx)).uid)).map(skillView) }))
+  /** approve (active), turn off, or edit a skill; approving a new version turns the older one of that name off */
+  on('POST', '/v1/me/skills/:id', async (ctx) => {
+    const u = await user(ctx)
+    const body = (await ctx.body()) ?? {}
+    const all = await store.listSkills(u.uid)
+    const k = all.find((x) => x.id === ctx.params.id)
+    if (!k) throw new HttpError(404, L('没有这个技能'))
+    const patch: Parameters<Store['updateSkill']>[2] = {}
+    if (body.status === 'active' || body.status === 'off') patch.status = body.status
+    if (typeof body.name === 'string' && body.name.trim()) patch.name = body.name.trim().slice(0, 80)
+    if (typeof body.description === 'string') patch.description = body.description.slice(0, 300)
+    if (typeof body.body === 'string' && body.body.trim()) patch.body = body.body.slice(0, 8000)
+    if (patch.status === 'active') for (const o of all) if (o.id !== k.id && o.status === 'active' && o.name.toLowerCase() === (patch.name ?? k.name).toLowerCase()) await store.updateSkill(u.uid, o.id, { status: 'off' })
+    await store.updateSkill(u.uid, k.id, patch)
+    return { skills: (await store.listSkills(u.uid)).map(skillView) }
+  })
+  on('POST', '/v1/me/skills/:id/delete', async (ctx) => {
+    const u = await user(ctx)
+    await store.deleteSkill(u.uid, ctx.params.id)
+    return { skills: (await store.listSkills(u.uid)).map(skillView) }
+  })
   on('GET', '/v1/me/memory', async (ctx) => ({ memories: await store.listMemories((await user(ctx)).uid) }))
   on('POST', '/v1/me/memory', async (ctx) => {
     const u = await user(ctx)
@@ -3129,7 +3462,7 @@ export function createApp(store: Store, cfg: AppConfig) {
   const readDir = path.join(cfg.dataDir, 'cache', 'read')
   const reading = new Map<string, Promise<string>>()
   /** a Word, OpenDocument or PDF file's text, read once for each content */
-  const blobText = (hash: string, kind: 'docx' | 'odt' | 'pdf') => {
+  const blobText = (hash: string, kind: 'docx' | 'odt' | 'pdf' | 'doc') => {
     const key = `${hash.replace(/[^0-9a-f]/gi, '')}.${kind}`
     let p = reading.get(key)
     if (!p) {
@@ -3167,7 +3500,7 @@ export function createApp(store: Store, cfg: AppConfig) {
     const texts: LookText[] = files.filter((f) => f.kind === 'text').map((f) => ({ path: f.path, text: fileById(room.doc, f.id)!.text!.toString() }))
     const readable = async (f: (typeof files)[number]): Promise<LookText> => {
       const kind = readableKind(f.path)!
-      return { path: f.path, text: await blobText(f.hash, kind), shown: kind === 'pdf' ? 'a PDF, as its text' : `a ${fileKindText(f.path)}, shown as LaTeX` }
+      return { path: f.path, text: await blobText(f.hash, kind), shown: kind === 'pdf' ? 'a PDF, as its text' : kind === 'doc' ? 'an old Word document, as its text (table cells end in tabs)' : `a ${fileKindText(f.path)}, shown as LaTeX` }
     }
     let history: LookMessage[] | null = null
     const results: string[] = []
@@ -3202,6 +3535,279 @@ export function createApp(store: Store, cfg: AppConfig) {
     }
     return { results }
   })
+
+  // ---- an agent that works in a copy of the paper: Claude Code or Codex on a person's computer, or the
+  // server's worker with a person's key. What it is told and the tools it has are written here.
+  const FIGURE_ASK = /figure|fig\.|plot|chart|graph|diagram|histogram|画图|作图|图表|曲线|柱状|折线|散点|グラフ|図|그래프|도표|gráfic|graphique|diagramm|grafik/i
+  const languageName = (code: string) => {
+    try {
+      return new Intl.DisplayNames(['en'], { type: 'language' }).of(code) ?? code
+    } catch {
+      return code
+    }
+  }
+  const lineOf = (text: string, offset: number) => text.slice(0, Math.max(0, offset)).split('\n').length
+  /**
+   * The standing instructions and the request, with what the agent needs to know for it. `resumed`:
+   * it goes on in the conversation it had (it remembers it); `since_task`, the last request it worked on.
+   */
+  on('POST', '/v1/tasks/:taskId/brief', async (ctx) => {
+    const t = paper((await agentTask(ctx, ctx.params.taskId)).t)
+    const body = (await ctx.body()) ?? {}
+    const runner: Runner = body.runner === 'codex' || body.runner === 'api' ? body.runner : 'claude-code'
+    const p = t.params as Record<string, any>
+    const lang = String(p.lang ?? 'en')
+    const user = String(p.user_name || 'the requester')
+    const [{ history, props, taskById }, memories, notes] = await Promise.all([
+      paperHistory(t.doc_id, t.created_by, lang, t),
+      t.created_by ? store.listMemories(t.created_by) : [],
+      t.created_by ? store.listNotes(t.doc_id, t.created_by, 1) : [],
+    ])
+    const { room } = await readyRoom(t.doc_id)
+    const files = listFiles(room.doc)
+    const textOf = (id: string) => fileById(room.doc, id)?.text?.toString() ?? ''
+    const waiting = props.filter((q) => q.status === 'pending')
+    const mine = waiting.filter((q) => taskById.get(q.task_id)?.created_by === t.created_by).length
+    // the notes as they were when it was told them: its own change of them is refused if the person changed them meanwhile
+    await store.updateTask(t.id, { state: { ...((await store.getTask(t.id))?.state ?? {}), notes_rev: notes[0]?.rev ?? 0 } })
+    const prev = typeof body.since_task === 'string' ? taskById.get(body.since_task) : undefined
+    const resumed =
+      body.resumed === true
+        ? {
+            last: prev ? outcomeOf(prev, props.filter((q) => q.task_id === prev.id)) : null,
+            since: prev ? history.filter((m) => m.at > prev.updated_at) : [],
+          }
+        : null
+    const scope = p.scope && typeof p.scope === 'object' ? p.scope : null
+    const scopeText = scope ? textOf(String(scope.file_id)) : ''
+    const main = mainFile(room.doc)
+    const system = workspaceSystem({ language: languageName(lang), mode: p.mode === 'direct' ? 'direct' : 'review', runner, user })
+    const prompt = workspaceBrief({
+      runner,
+      user,
+      instruction: String(p.instruction ?? ''),
+      at: t.created_at,
+      scope: scope ? { path: String(scope.path), from: lineOf(scopeText, Number(scope.start)), to: lineOf(scopeText, Number(scope.end)), text: String(scope.text ?? '') } : null,
+      issue: p.issue ? { level: String(p.issue.level ?? 'error'), message: String(p.issue.message ?? ''), file: p.issue.file ? String(p.issue.file) : null, line: Number(p.issue.line) || null, count: Number(p.issue.count) || 1 } : null,
+      attachments: Array.isArray(p.attachments) ? p.attachments.map(String) : [],
+      preferences: memories.map((m) => m.text),
+      notes: notes[0]?.text ?? '',
+      history,
+      pending: { mine, others: waiting.length - mine },
+      main: main?.path ?? null,
+      files: files.filter((f) => f.kind === 'text').map((f) => ({ path: f.path, lines: textOf(f.id).split('\n').length })),
+      others: files.filter((f) => f.kind !== 'text').map((f) => ({ path: f.path, kind: fileKindText(f.path, f.mime), bytes: f.bytes ?? 0 })),
+      resumed,
+      figures: FIGURE_ASK.test(String(p.instruction ?? '')),
+      bid: !!fileByPath(room.doc, BID_INFO)?.text,
+      skills: t.created_by ? (await store.listSkills(t.created_by)).filter((x) => x.status === 'active').map((x) => ({ name: x.name, description: x.description })) : [],
+    })
+    return { system, prompt, tools: AGENT_TOOLS, mode: p.mode === 'direct' ? 'direct' : 'review' }
+  })
+  /** the tools, for an agent that lists them (the MCP server on a person's computer) */
+  on('GET', '/v1/tasks/:taskId/tools', async (ctx) => {
+    await agentTask(ctx, ctx.params.taskId)
+    return { tools: AGENT_TOOLS }
+  })
+  /** the agent's copy of the text files, sent with a call that needs it */
+  function copyOf(raw: unknown) {
+    const out = new Map<string, string>()
+    let total = 0
+    if (raw && typeof raw === 'object' && !Array.isArray(raw))
+      for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+        const p = normalizePath(k)
+        if (!p || p !== k || !isTextPath(p) || typeof v !== 'string') continue
+        total += v.length
+        if (total > 20_000_000 || out.size >= 2000) break
+        out.set(p, v)
+      }
+    return out
+  }
+  /** One of the agent's tools; what the requester said meanwhile comes with the result. */
+  on('POST', '/v1/tasks/:taskId/tool', async (ctx) => {
+    const t = paper((await agentTask(ctx, ctx.params.taskId)).t)
+    if (t.status !== 'running') return { text: 'This request was stopped: finish now, without further changes.', error: true }
+    const body = (await ctx.body()) ?? {}
+    const name = String(body.name ?? '')
+    const args = body.args && typeof body.args === 'object' && !Array.isArray(body.args) ? (body.args as Record<string, unknown>) : {}
+    let text: string
+    let error = false
+    try {
+      text = await agentTool(t, name, args, copyOf(body.workspace))
+    } catch (err) {
+      text = `${name}: failed: ${String((err as Error)?.message ?? err).slice(0, 500)}`
+      error = true
+    }
+    const news = await hear(t.id)
+    if (news.length) text += '\n\n' + news.map((m) => `Message from ${t.params.user_name || 'the requester'} (${m.at.slice(11, 16)} UTC): ${m.text}`).join('\n')
+    log('agent tool', { task: t.id, tool: name, error })
+    return { text, error }
+  })
+  async function agentTool(t: PaperTask, name: string, args: Record<string, unknown>, copy: Map<string, string>): Promise<string> {
+    const s = (k: string) => String(args[k] ?? '').trim()
+    const n = (k: string) => Math.floor(Number(args[k]) || 0)
+    const { room } = await readyRoom(t.doc_id)
+    const files = listFiles(room.doc)
+    const paperTexts = (): LookText[] => files.filter((f) => f.kind === 'text').map((f) => ({ path: f.path, text: fileById(room.doc, f.id)!.text!.toString() }))
+    // its copy where it sent one, the paper's text otherwise
+    const ownTexts = (): LookText[] => (copy.size ? [...copy].map(([path, text]) => ({ path, text })) : paperTexts())
+    const readable = async (f: (typeof files)[number]): Promise<LookText> => {
+      const kind = readableKind(f.path)!
+      return { path: f.path, text: await blobText(f.hash, kind), shown: kind === 'pdf' ? 'a PDF, as its text' : kind === 'doc' ? 'an old Word document, as its text (table cells end in tabs)' : `a ${fileKindText(f.path)}, shown as LaTeX` }
+    }
+    switch (name) {
+      case 'compile': {
+        const snap = snapshot(room.doc)
+        // the bid's commands are made again from its copy of the data
+        if (copy.size) snap.texts = snap.texts.filter((x) => x.path !== BID_FIELDS || copy.has(BID_FIELDS))
+        for (const [p, text] of copy) {
+          const f = snap.texts.find((x) => x.path === p)
+          if (f) f.text = text
+          else snap.texts.push({ path: p, text })
+        }
+        return compileReport(await typesetDraft(t, withBidFiles(snap)))
+      }
+      case 'page': {
+        const got = tries.get(t.id)
+        const k = n('page')
+        if (!got) return 'page: compile first'
+        if (!(k >= 1 && k <= got.pages.length)) return `page: there are ${got.pages.length} pages`
+        return `page ${k} of ${got.pages.length}:\n${got.pages[k - 1].slice(0, 20_000)}`
+      }
+      case 'read': {
+        const p = s('path')
+        const f = files.find((x) => x.path === p) ?? files.find((x) => x.path.endsWith('/' + p))
+        if (copy.has(p) || !f || f.kind === 'text') return readLines(copy.has(p) ? ownTexts() : paperTexts(), p, n('from'), n('to'))
+        if (readableKind(f.path)) return readLines([await readable(f)], f.path, n('from'), n('to'))
+        return `read ${f.path}: ${fileKindText(f.path, f.mime)}, ${sizeText(f.bytes ?? 0)}; it cannot be read as text`
+      }
+      case 'search': {
+        const p = s('path')
+        const more: LookText[] = []
+        for (const f of files.filter((x) => x.kind === 'blob' && readableKind(x.path) && (!p || x.path === p)).slice(0, 20)) {
+          const r = await readable(f).catch(() => null)
+          if (r) more.push(r)
+        }
+        return searchText([...ownTexts(), ...more], s('text'), p)
+      }
+      case 'outline':
+        return outlineText(ownTexts())
+      case 'history': {
+        const { history } = await paperHistory(t.doc_id, t.created_by, String(t.params.lang ?? 'en'), t)
+        return historyLook(history, s('text'), n('from'), n('to'))
+      }
+      case 'proposals': {
+        const status = ['pending', 'accepted', 'rejected', 'all'].includes(s('status')) ? s('status') : 'pending'
+        const words = s('text').toLowerCase().split(/\s+/).filter(Boolean)
+        const limit = Math.min(Math.max(n('limit') || 60, 1), 300)
+        const [all, tasks] = await Promise.all([store.listProposals(t.doc_id), store.listTasks(t.doc_id)])
+        const taskById = new Map(tasks.map((x) => [x.id, x]))
+        const picked = all
+          .filter((q) => (status === 'all' ? q.status !== 'superseded' && q.status !== 'discarded' : q.status === status))
+          .filter((q) => s('whose') === 'all' || taskById.get(q.task_id)?.created_by === t.created_by)
+          .filter((q) => words.every((w) => `${q.before} ${q.after} ${q.why ?? ''} ${q.path}`.toLowerCase().includes(w)))
+        if (!picked.length) return `proposals: none ${status === 'all' ? '' : status + ' '}${words.length ? `with "${s('text')}"` : ''}`.trim()
+        const names = new Map<string, string>()
+        const texts = new Map<string, string>()
+        const lines: string[] = []
+        for (const q of picked.slice(-limit)) {
+          const by = taskById.get(q.task_id)?.created_by
+          if (by && by !== t.created_by && !names.has(by)) names.set(by, (await store.getUser(by))?.name ?? '')
+          const pl = q.status === 'pending' ? placeOf(room.doc, q, texts) : { line: null, stale: false }
+          lines.push(proposalLine({ id: q.id, path: q.path, line: pl.line, before: q.before, after: q.after, why: q.why, status: q.status, task: taskById.get(q.task_id)?.title ?? '', by: by && by !== t.created_by ? (names.get(by) ?? '') : '', stale: !!pl.stale, comment: q.comment }))
+        }
+        return `${picked.length} proposal(s)${picked.length > limit ? `, the newest ${limit}` : ''}:\n${lines.join('\n')}`.slice(0, 60_000)
+      }
+      case 'decide': {
+        const r = await planFor(t, args.items, args.text)
+        if (!r.message) return 'decide: none of those ids is a proposal still waiting'
+        const plan = (r.message.data as ChatMessage['data'])?.plan
+        const k = plan?.items.reduce((a, x) => a + x.ids.length, 0) ?? 0
+        return plan?.status === 'done' ? `decide: carried out (${k} proposal(s)), as they asked to go ahead` : `decide: a card with ${k} decision(s) is in the chat; ${t.params.user_name || 'the requester'} confirms it. Say so in your reply.`
+      }
+      case 'notes': {
+        if (!t.created_by) return 'notes: not kept for this request'
+        const text = s('text').slice(0, 4000)
+        const cur = (await store.listNotes(t.doc_id, t.created_by, 1))[0]
+        if (text === (cur?.text ?? '')) return 'notes: unchanged'
+        const base = Number((t.state as any)?.notes_rev ?? cur?.rev ?? 0)
+        const saved = await store.addNotes({ doc_id: t.doc_id, user_id: t.created_by, text, by: 'agent', task_id: t.id }, base)
+        if (!saved) return `notes: not saved: ${t.params.user_name || 'the requester'} changed them meanwhile, and theirs stay. They now read:\n${cur?.text ?? ''}`
+        await store.updateTask(t.id, { state: { ...((await store.getTask(t.id))?.state ?? {}), notes_rev: saved.rev, notes_saved: saved.rev } })
+        return `notes: saved (version ${saved.rev})`
+      }
+      case 'remember': {
+        const r = await rememberFor(t, args.items)
+        return r.added.length ? `remember: kept ${r.added.length}` : 'remember: nothing new (already kept, or empty)'
+      }
+      case 'figure': {
+        const fig = s('name')
+        if (!figureNameOk(fig)) return 'figure: a name is letters, digits, - or _'
+        const prefix = `${FIGURE_DIR}/${fig}/`
+        const mineHere = Object.fromEntries([...copy].filter(([p]) => p.startsWith(prefix)).map(([p, text]) => [p.slice(prefix.length), text]))
+        const files0 = await figureInputs(room.doc, fig, mineHere)
+        if (!files0.some((f) => f.path === 'plot.py'))
+          return [
+            `figure ${fig}: no ${figurePaths(fig).plot} yet. Write these two files:`,
+            `${figurePaths(fig).data}: {"kind": "line" | "scatter" | "bar" | "stacked" | "area", "title", "size": [width, height] in inches (3.4 fits one column), "font": {"family": "serif" | "sans", "size"}, "palette": "okabe-ito" | "tab10" | "gray", "x": {"column", "label", "scale": "linear" | "log", "min", "max"}, "y": {"label", "scale", "min", "max"}, "legend": {"show", "where": "best" | "above" | "upper left" | …}, "grid", "series": [{"column", "label", "color", "marker", "line": "solid" | "dashed" | "dotted", "error": a column of error bar sizes}], "columns": [names], "rows": [[the values of one row], …]} (each series and each row on its own line)`,
+            `${figurePaths(fig).plot}, the standard one (change it only if the figure needs something it cannot draw):`,
+            PLOT_PY,
+          ].join('\n')
+        if (!tex.figuresReady) return 'figure: figures cannot be built on this server'
+        const b = await buildFigure(fig, files0, false)
+        if (b.ok) return `figure ${fig}: built; ${figurePaths(fig).pdf} is made when your work is handed over`
+        const at = [...b.log.matchAll(/File "[^"]*plot\.py", line (\d+)/g)].pop()
+        return `figure ${fig}: FAILED${at ? ` (plot.py line ${at[1]})` : ''}:\n${b.log.split('\n').slice(-25).join('\n')}`
+      }
+      case 'bid_check': {
+        const f = await bidCheck(t.doc_id, room, args.compile === true, copy)
+        if (!f) return 'bid_check: this paper is not a bid (no bid/info.json)'
+        const mark = { error: 'ERROR', warn: 'warning', ok: 'ok' }
+        return `bid_check: ${f.filter((x) => x.level === 'error').length} error(s), ${f.filter((x) => x.level === 'warn').length} warning(s)\n` + f.map((x) => `${mark[x.level]}: ${render(x.msg, 'en')}${x.path ? ` (${x.path}${x.line ? ':' + x.line : ''})` : ''}${x.req ? ` [${x.req}]` : ''}`).join('\n')
+      }
+      case 'skill': {
+        if (!t.created_by) return 'skill: none'
+        const k = (await store.listSkills(t.created_by)).find((x) => x.status === 'active' && x.name.toLowerCase() === s('name').toLowerCase())
+        if (!k) return `skill: no approved skill "${s('name')}"`
+        await store.updateSkill(t.created_by, k.id, { uses: k.uses + 1 })
+        return `skill ${k.name} (${k.description}):\n${k.body}`
+      }
+      case 'skill_propose': {
+        if (!t.created_by) return 'skill_propose: not kept for this request'
+        const name = s('name').slice(0, 80)
+        const body = s('body').slice(0, 8000)
+        if (!name || !body) return 'skill_propose: give a name and the steps'
+        const have = await store.listSkills(t.created_by)
+        const waiting = have.find((x) => x.status === 'proposed' && x.name.toLowerCase() === name.toLowerCase())
+        if (waiting) await store.updateSkill(t.created_by, waiting.id, { description: s('description').slice(0, 300), body })
+        else if (have.filter((x) => x.status === 'proposed').length >= 20) return 'skill_propose: 20 proposals are waiting already; say so in your reply instead'
+        else await store.addSkill({ id: rid('sk'), user_id: t.created_by, name, description: s('description').slice(0, 300), body, status: 'proposed', uses: 0, doc_id: t.doc_id })
+        log('skill proposed', { task: t.id })
+        return `skill_propose: "${name}" waits for ${t.params.user_name || 'the requester'} to approve (avatar menu → What the agent remembers). Say so in your reply.`
+      }
+      case 'library': {
+        if (!t.created_by) return 'library: none'
+        const words = s('text').toLowerCase().split(/\s+/).filter(Boolean)
+        const items = (await store.listLibrary(t.created_by)).filter((x) => words.every((w) => `${x.title} ${x.kind} ${x.note} ${x.text ?? ''} ${x.filename ?? ''}`.toLowerCase().includes(w)))
+        if (!items.length) return `library: nothing${words.length ? ` with "${s('text')}"` : ''}`
+        const today = new Date().toISOString().slice(0, 10)
+        return `library: ${items.length} item(s):\n` + items.slice(0, 80).map((x) => `${x.id} · ${x.kind} · ${x.title}${x.sha256 ? ` · file ${x.filename ?? ''} (${sizeText(x.bytes)})` : ' · text'}${x.expires_at ? ` · expires ${x.expires_at}${x.expires_at < today ? ' (EXPIRED)' : ''}` : ''}${x.note ? ` · ${x.note.slice(0, 80)}` : ''}${x.text ? `\n    ${x.text.replace(/\s+/g, ' ').slice(0, 200)}` : ''}`).join('\n')
+      }
+      case 'library_insert': {
+        if (!t.created_by) return 'library_insert: no library for this request'
+        const r = await insertMaterial(t.doc_id, t.created_by, s('id'))
+        return r.path ? `library_insert: ${r.path} is in the paper now (not in your copy: it is not text). Put ${r.latex} where it belongs, in a volume that has \\input{bid/fields}.` : `library_insert: the text, to adapt and write in:\n${r.text}`
+      }
+      case 'tender': {
+        const rows = await tenderRows(room, s('path'))
+        if (!rows) return `tender: no readable file ${s('path')} in the paper`
+        const items = extractRequirements(rows)
+        return `tender ${s('path')}: ${countMarks(rows)} ▲/★ term(s) in it; a first list of ${items.length} item(s) (check each against the tender; rules miss things and split some wrongly):\n${JSON.stringify(items.map(({ id, kind, section, title, text, points }) => ({ id, kind, section, title, text, ...(points ? { points } : {}) })), null, 1).slice(0, 60_000)}`
+      }
+      default:
+        return `${name}: no such tool (${AGENT_TOOLS.map((x) => x.name).join(', ')})`
+    }
+  }
 
   // ---- the agent's notes on a paper, one set for each person: kept between requests, seen and edited by that person
   const NOTES_MAX = 4000
@@ -3241,12 +3847,15 @@ export function createApp(store: Store, cfg: AppConfig) {
   on('POST', '/v1/tasks/:taskId/remember', async (ctx) => {
     const { t } = await agentTask(ctx, ctx.params.taskId)
     const body = (await ctx.body()) ?? {}
+    return rememberFor(t, body.items)
+  })
+  async function rememberFor(t: Task, items: unknown) {
     const uid = t.created_by
     if (!uid) return { added: [] }
     const have = await store.listMemories(uid)
     const seen = new Set(have.map((m) => sameText(m.text)))
     const added = []
-    for (const raw of (Array.isArray(body.items) ? body.items : []).slice(0, 10)) {
+    for (const raw of (Array.isArray(items) ? items : []).slice(0, 10)) {
       const text = String(raw ?? '').replace(/\s+/g, ' ').trim().slice(0, 300)
       if (!text || seen.has(sameText(text)) || have.length + added.length >= 200) continue
       seen.add(sameText(text))
@@ -3254,7 +3863,7 @@ export function createApp(store: Store, cfg: AppConfig) {
     }
     if (added.length) log('memory learned', { uid, n: added.length })
     return { added }
-  })
+  }
 
   // ---- long work: the worker's heartbeat, where the task stands, and what its requester says meanwhile
   /** The worker is still at it (a task without word for a while is taken over); says whether it still runs. */
@@ -3283,11 +3892,15 @@ export function createApp(store: Store, cfg: AppConfig) {
   /** What the requester said that the task has not heard yet; heard from now on. */
   on('GET', '/v1/tasks/:taskId/inbox', async (ctx) => {
     const { t } = await agentTask(ctx, ctx.params.taskId)
+    return { messages: await hear(t.id) }
+  })
+  async function hear(taskId: string) {
+    const t = (await store.getTask(taskId))!
     const heard = new Set<string>(((t.state as any)?.heard ?? []) as string[])
     const fresh = (await saidTo(t)).filter((m) => !heard.has(m.id))
     if (fresh.length) await store.updateTask(t.id, { state: { ...(t.state ?? {}), heard: [...heard, ...fresh.map((m) => m.id)] } })
-    return { messages: fresh }
-  })
+    return fresh
+  }
   /** Said while a task worked but too late for it: a task of its own, with the same model. */
   async function followUp(t: Task) {
     if (!t.created_by || (t.kind !== 'edit' && t.kind !== 'home')) return
@@ -3571,6 +4184,10 @@ export function createApp(store: Store, cfg: AppConfig) {
       const p = normalizePath(String(n?.path ?? ''))
       if (p && isTextPath(p) && !snap.texts.some((x) => x.path === p)) snap.texts.push({ path: p, text: String(n?.content ?? '') })
     }
+    return { applied, skipped, ...(await typesetDraft(t, snap)) }
+  })
+  /** A draft of the project, typeset on its own (nobody's text changes); its pages are kept for the page tool. */
+  async function typesetDraft(t: PaperTask, snap: ReturnType<typeof snapshot>) {
     const r = await tex.compile(`${t.doc_id}.agent`, snap, blobs, { fast: false })
     const texts = r.pdf ? await tex.pageTexts(r.pdf).catch(() => null) : null
     const now = Date.now()
@@ -3580,15 +4197,13 @@ export function createApp(store: Store, cfg: AppConfig) {
     return {
       ok: r.ok,
       ms: r.ms,
-      applied,
-      skipped,
       pages: texts?.length ?? pagesInLog(r.log),
       errors: r.issues.filter((x) => x.level === 'error').slice(0, 20).map(issueView),
       overfull: r.issues.filter((x) => x.level === 'badbox' && /^Overfull/.test(x.message)).slice(0, 40).map(issueView),
       warnings: r.issues.filter((x) => x.level === 'warning').slice(0, 20).map(issueView),
       layout: texts ? texts.map((x, i) => layoutOf(x, i, counts)) : null,
     }
-  })
+  }
   /** One page of the task's last try, as text. */
   on('GET', '/v1/tasks/:taskId/try/pages/:n', async (ctx) => {
     const { t } = await agentTask(ctx, ctx.params.taskId)
@@ -3626,28 +4241,34 @@ export function createApp(store: Store, cfg: AppConfig) {
   on('POST', '/v1/tasks/:taskId/plan', async (ctx) => {
     const t = paper((await agentTask(ctx, ctx.params.taskId)).t)
     const body = (await ctx.body()) ?? {}
+    return planFor(t, body.items, body.text)
+  })
+  async function planFor(t: PaperTask, raw: unknown, said: unknown) {
     const pending = new Set((await store.listProposals(t.doc_id)).filter((p) => p.status === 'pending').map((p) => p.id))
     const used = new Set<string>()
     const items: DecisionPlan['items'] = []
-    for (const x of (Array.isArray(body.items) ? body.items : []).slice(0, 50)) {
+    for (const x of (Array.isArray(raw) ? raw : []).slice(0, 50) as any[]) {
       const action = x?.action === 'accept' || x?.action === 'reject' ? x.action : null
       const ids = (Array.isArray(x?.ids) ? x.ids : []).map(String).filter((id: string) => pending.has(id) && !used.has(id) && !!used.add(id))
       const comment = action === 'reject' && typeof x?.comment === 'string' && x.comment.trim() ? x.comment.trim().slice(0, 2000) : null
       if (action && ids.length) items.push({ ids, action, comment })
     }
     if (!items.length) return { message: null }
-    const text = String(body.text ?? '').trim().slice(0, 6000)
+    const text = String(said ?? '').trim().slice(0, 6000)
     const fallback = L('按你说的，这些提议这样处理：')
     let message = await store.addChat({ id: rid('m'), doc_id: t.doc_id, owner: t.created_by, role: 'agent', user_id: null, text: text || String(fallback), i18n: text ? null : fallback.toJSON(), task_id: t.id, data: { plan: { items, status: 'waiting', for: t.created_by ?? '' } } })
     const by = t.created_by
     if (t.params.decide === 'auto' && by) message = await withLock('plan:' + message.id, () => runPlan(message, { uid: by, name: String(t.params.user_name ?? ''), sid: null }, String(t.params.lang ?? 'en')))
     return { message }
-  })
+  }
 
   on('POST', '/v1/worker/claim', async (ctx) => {
     const a = await agentOf(ctx)
     if (!a.global) await store.seenAgentToken(a.tokenId, {})
-    return { task: await store.claimTask(a.global ? { local: false, staleMs } : { local: true, userId: a.uid, staleMs }), ...(a.global ? {} : takeRescan(a.tokenId)) }
+    const task = await store.claimTask(a.global ? { local: false, staleMs } : { local: true, userId: a.uid, staleMs })
+    // the person's copy of the paper, for an agent that works in one
+    const workspace = task?.doc_id ? `${task.doc_id}-${createHash('sha256').update(String(task.created_by ?? '')).digest('hex').slice(0, 10)}` : undefined
+    return { task: task && { ...task, workspace }, ...(a.global ? {} : takeRescan(a.tokenId)) }
   })
 
   /** A person's agent checks in: which computer, and which models it has there. */
@@ -3749,6 +4370,9 @@ export function createApp(store: Store, cfg: AppConfig) {
     const patch: Parameters<Store['updateTask']>[1] = {}
     if (body.progress) patch.progress = body.progress
     if (body.report) patch.report = body.report
+    // notes it saved with its notes tool: the task card says so
+    const notesSaved = Number((t.state as any)?.notes_saved) || 0
+    if (patch.report && notesSaved && !(patch.report as any).notes) patch.report = { ...patch.report, notes: notesSaved }
     const status = body.status as TaskStatus | undefined
     if (status && t.status !== 'cancelled' && TERMINAL.includes(status)) patch.status = status
     const task = await store.updateTask(t.id, patch)

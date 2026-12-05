@@ -43,6 +43,7 @@ import { myModelsDialog } from '../mymodels'
 import { connectThisComputer, desktop, untilOnline } from '../desktop'
 import { githubDialog } from '../github'
 import { figureEditor, newFigureDialog } from '../figure'
+import { createBidPanel } from '../bid'
 import { PdfViewer, type PdfMark } from '../pdf'
 import { signatureDialog } from '../sign'
 import { captureFace } from '../camera'
@@ -302,6 +303,7 @@ export async function renderWorkspace(mount: HTMLElement, projectId: string, doc
               <span class="chip red" id="chat-running" hidden><span class="dot"></span>${tr('运行中')}</span>
               <span class="muted small chat-sub" title="${tr('每个人和 agent 的对话各自独立。agent 改的地方标在稿子里，合作者看得到改了什么、是谁的请求。')}">${tr('只有你看得到这段对话，改动大家都看得到')}</span>
               <span class="grow"></span>
+              <button class="btn ghost sm" id="chat-fresh" type="button" aria-pressed="false" title="${tr('下一个请求，agent 从头开始一段新对话：不接着以前的对话（笔记和偏好还在）')}">${icon('plus')}<span>${tr('新对话')}</span></button>
               <button class="btn ghost sm" id="chat-notes" type="button" title="${tr('agent 对这篇论文的笔记：每次请求前先看，做完后更新。只有你看得到')}">${icon('book')}<span>${tr('笔记')}</span></button>
               <button class="btn ghost sm" id="chat-toggle" aria-expanded="true" title="${tr('收起或展开')}">${icon('chevron')}</button>
             </header>
@@ -348,6 +350,7 @@ export async function renderWorkspace(mount: HTMLElement, projectId: string, doc
       <aside class="ws-right" aria-label="${tr('面板')}">
         <div class="tabs" role="tablist">
           <button role="tab" data-tab="review" aria-selected="false">${icon('check')}${tr('审阅')}<span class="count" id="review-count" hidden></span></button>
+          <button role="tab" data-tab="bid" aria-selected="false" hidden>${icon('file')}${tr('标书')}</button>
           <button role="tab" data-tab="sign" aria-selected="false">${icon('pen')}${tr('签署')}<span class="count" id="sign-count" hidden></span></button>
           <button role="tab" data-tab="source" aria-selected="true">${icon('source')}${tr('来源')}</button>
           <button role="tab" data-tab="history" aria-selected="false">${icon('history')}${tr('历史')}</button>
@@ -355,6 +358,7 @@ export async function renderWorkspace(mount: HTMLElement, projectId: string, doc
           <span class="grow"></span><button class="btn ghost sm tabs-hide" data-hide="right" title="${tr('隐藏右栏 ⌘/Ctrl + Alt + B')}">${icon('chevronRight')}</button>
         </div>
         <section class="pane" data-pane="review" hidden><div id="review" class="review"></div></section>
+        <section class="pane" data-pane="bid" hidden><div id="bid" class="bid"></div></section>
         <section class="pane" data-pane="sign" hidden><div id="sign"></div></section>
         <section class="pane" data-pane="source"><div id="source"></div></section>
         <section class="pane" data-pane="history" hidden><div id="history"></div></section>
@@ -529,6 +533,7 @@ export async function renderWorkspace(mount: HTMLElement, projectId: string, doc
       paintSides()
       app.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((x) => x.setAttribute('aria-selected', String(x === b)))
       app.querySelectorAll<HTMLElement>('[data-pane]').forEach((p) => (p.hidden = p.dataset.pane !== activeTab))
+      if (activeTab === 'bid') bidPanel.rendered = false
       refreshTab()
     }),
   )
@@ -718,6 +723,45 @@ export async function renderWorkspace(mount: HTMLElement, projectId: string, doc
     $('#figure').hidden = false
   }
   /** Put a figure in the text: after the paragraph you were last in, or before \end{document}. */
+  // ------------------------------------------------------------ the bid panel (a project with bid/info.json)
+  const bidPanel = {
+    rendered: false,
+    panel: createBidPanel({
+      root: $('#bid'),
+      ydoc,
+      docId,
+      canEdit,
+      openAtLine: (p, line) => openAtLine(p, line),
+      insertText: (text) => {
+        if (!currentId || $('#editor').hidden || !fileById(ydoc, currentId)?.text) return false
+        ed.view.dispatch(ed.view.state.replaceSelection(text))
+        ed.view.focus()
+        return true
+      },
+      showVolume: (p) => {
+        const f = fileByPath(ydoc, p)
+        if (f?.text) fileAction('main', f.id)
+        bidPanel.rendered = false
+        setTimeout(() => activeTab === 'bid' && bidPanel.panel.render(), 400)
+      },
+      mainPath: () => mainFile(ydoc)?.path ?? null,
+      askAgent: (text) => {
+        const ta = $<HTMLTextAreaElement>('#chat-text')
+        ta.value = text
+        sizeInput()
+        ta.focus()
+        ta.scrollIntoView({ block: 'nearest' })
+        toast(tr('请求已写在对话框里，看一下再发送'))
+      },
+    }),
+  }
+  /** the bid tab shows for a bid */
+  const paintBidTab = () => {
+    const tab = app.querySelector<HTMLButtonElement>('[data-tab="bid"]')!
+    const is = bidPanel.panel.isBid()
+    if (tab.hidden === !is) return
+    tab.hidden = !is
+  }
   const insertFigure = (name: string) => {
     const target = (lastTex ? fileById(ydoc, lastTex) : null) ?? mainFile(ydoc)
     const t = target?.text
@@ -1847,6 +1891,11 @@ export async function renderWorkspace(mount: HTMLElement, projectId: string, doc
   }
 
   const refreshTab = async () => {
+    // the bid panel draws itself when its data changes (not every few seconds: people type in it)
+    if (activeTab === 'bid' && !bidPanel.rendered) {
+      bidPanel.rendered = true
+      bidPanel.panel.render()
+    }
     if (activeTab === 'review') review.render()
     if (activeTab === 'sign') {
       await loadSignatures()
@@ -1956,7 +2005,37 @@ export async function renderWorkspace(mount: HTMLElement, projectId: string, doc
 
   /** what the agent did in a step, in the reader's language */
   const stepAction = (a: StepAction) =>
-    a.tool === 'compile' ? tr('编译') : a.tool === 'outline' ? tr('看大纲') : a.tool === 'search' ? tr('搜索“{0}”', a.text ?? '') : a.tool === 'read' ? tr('读 {0} 第 {1}–{2} 行', a.path ?? '', a.from ?? 1, a.to ?? a.from ?? 1) : a.tool === 'page' ? tr('看第 {0} 页', a.page ?? 1) : a.tool === 'history' ? (a.text ? tr('在以前的对话里找“{0}”', a.text) : tr('看以前的对话')) : String(a.tool)
+    a.tool === 'compile'
+      ? tr('编译')
+      : a.tool === 'outline'
+        ? tr('看大纲')
+        : a.tool === 'search'
+          ? a.text
+            ? tr('搜索“{0}”', a.text)
+            : tr('搜索')
+          : a.tool === 'read'
+            ? a.from
+              ? tr('读 {0} 第 {1}–{2} 行', a.path ?? '', a.from ?? 1, a.to ?? a.from ?? 1)
+              : tr('读 {0}', a.path ?? '')
+            : a.tool === 'edit'
+              ? tr('改 {0}', a.path ?? '')
+              : a.tool === 'page'
+                ? tr('看第 {0} 页', a.page ?? a.text ?? 1)
+                : a.tool === 'history'
+                  ? a.text
+                    ? tr('在以前的对话里找“{0}”', a.text)
+                    : tr('看以前的对话')
+                  : a.tool === 'proposals'
+                    ? tr('看提议')
+                    : a.tool === 'decide'
+                      ? tr('把对提议的处理交给你确认')
+                      : a.tool === 'notes'
+                        ? tr('更新笔记')
+                        : a.tool === 'remember'
+                          ? tr('记下你的偏好')
+                          : a.tool === 'figure'
+                            ? tr('生成图 {0}', a.text ?? '')
+                            : String(a.tool)
   const stepSaw = (s: NonNullable<StepSaw>) =>
     !s.ok ? tr('编译失败') : [s.pages ? tr('{0} 页', s.pages) : '', s.overfull ? tr('{0} 处 overfull', s.overfull) : '', s.errors ? tr('{0} 个错误', s.errors) : ''].filter(Boolean).join('，')
   const taskCard = (t: Task) => {
@@ -2141,6 +2220,14 @@ export async function renderWorkspace(mount: HTMLElement, projectId: string, doc
 
   // voice input into the chat box, while it listens
   let voice: Dictation | null = null
+  // the next request starts a new conversation with the agent
+  let freshNext = false
+  const setFresh = (on: boolean) => {
+    freshNext = on
+    const b = document.getElementById('chat-fresh')
+    b?.classList.toggle('on', on)
+    b?.setAttribute('aria-pressed', String(on))
+  }
   // `command`: what the chat buttons mean, so they work whatever the interface language
   const send = async (text: string, command?: string, extra: Record<string, unknown> = {}) => {
     text = text.trim()
@@ -2154,7 +2241,9 @@ export async function renderWorkspace(mount: HTMLElement, projectId: string, doc
     try {
       const decide = localStorage.getItem(DECIDE) === 'auto' ? { decide: 'auto' } : {}
       const files = command ? [] : [...attached]
-      const r = await api<{ messages: Msg[] }>(`/v1/docs/${docId}/chat`, { text, mode: agentMode, ...modelPick(), ...decide, ...(command ? { command } : {}), ...(scope ? { scope } : {}), ...(files.length ? { attachments: files } : {}), ...extra })
+      const fresh = !command && freshNext
+      const r = await api<{ messages: Msg[] }>(`/v1/docs/${docId}/chat`, { text, mode: agentMode, ...modelPick(), ...decide, ...(command ? { command } : {}), ...(scope ? { scope } : {}), ...(files.length ? { attachments: files } : {}), ...(fresh ? { fresh: true } : {}), ...extra })
+      if (fresh) setFresh(false)
       if (files.length) {
         attached = attached.filter((x) => !files.includes(x))
         paintAttached()
@@ -2238,6 +2327,10 @@ export async function renderWorkspace(mount: HTMLElement, projectId: string, doc
     attach(e.clipboardData.files)
   })
   $('#chat-notes').onclick = () => notesDialog(docId)
+  $('#chat-fresh').onclick = () => {
+    setFresh(!freshNext)
+    if (freshNext) toast(tr('下一个请求开始新对话'))
+  }
   const sizeInput = () => {
     const ta = $<HTMLTextAreaElement>('#chat-text')
     ta.style.height = 'auto'
@@ -2691,6 +2784,7 @@ export async function renderWorkspace(mount: HTMLElement, projectId: string, doc
       }
       if (activeTab === 'source') renderSource()
       renderSign()
+      paintBidTab()
     }, 300)
     scheduleMarks()
     scheduleProposals()
@@ -2709,6 +2803,7 @@ export async function renderWorkspace(mount: HTMLElement, projectId: string, doc
   }
   const start = async () => {
     synced = true
+    paintBidTab()
     await loadMembers()
     agentJson = '' // the chat and banner name people: drawn again now that names are known
     paintConn()
@@ -2720,7 +2815,9 @@ export async function renderWorkspace(mount: HTMLElement, projectId: string, doc
     await loadActors()
     scheduleMarks(0)
     await loadSignatures()
-    if (findSignSpots(ydoc).some((s) => s.kind !== 'date')) {
+    // a bid opens on its panel; a contract on its signing
+    if (bidPanel.panel.isBid()) showTab('bid')
+    else if (findSignSpots(ydoc).some((s) => s.kind !== 'date')) {
       app.querySelector<HTMLButtonElement>('[data-tab="sign"]')!.click()
     } else refreshTab()
     renderSign()

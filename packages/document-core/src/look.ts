@@ -68,15 +68,16 @@ export function outlineText(texts: LookText[]) {
 }
 
 /** Files the agent reads as text though they are not text files: Word and OpenDocument as LaTeX, PDF as its text. */
-export function readableKind(path: string): 'docx' | 'odt' | 'pdf' | null {
+export function readableKind(path: string): 'docx' | 'odt' | 'pdf' | 'doc' | null {
   const ext = /\.([a-z0-9]+)$/i.exec(path)?.[1]?.toLowerCase()
-  return ext === 'docx' || ext === 'odt' || ext === 'pdf' ? ext : null
+  return ext === 'docx' || ext === 'odt' || ext === 'pdf' || ext === 'doc' ? ext : null
 }
 
 /** what a file that is not text is, in a few words, for the agent */
 export function fileKindText(path: string, mime?: string | null) {
   const k = readableKind(path)
   if (k === 'docx') return 'Word document'
+  if (k === 'doc') return 'Word document (old .doc)'
   if (k === 'odt') return 'OpenDocument text'
   if (k === 'pdf') return 'PDF'
   if (mime?.startsWith('image/') || /\.(png|jpe?g|gif|svg|webp|eps)$/i.test(path)) return 'image'

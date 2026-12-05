@@ -2,7 +2,9 @@
 import { randomUUID } from 'node:crypto'
 import pg from 'pg'
 import type { Receipt } from '@inktrace/document-core'
-import type { Invite, SignupCode, GithubLink, UserGithub, NewProposal, Proposal, ProposalStatus, AgentToken, UserKey, UserKeyView, 
+import type {
+  AgentSkill,
+  LibraryItem, Invite, SignupCode, GithubLink, UserGithub, NewProposal, Proposal, ProposalStatus, AgentToken, UserKey, UserKeyView, 
   ActorRow,
   ActorView,
   DocumentRow,
@@ -205,6 +207,36 @@ create table if not exists user_memories (
   created_at timestamptz not null default now()
 );
 create index if not exists user_memories_user_idx on user_memories(user_id, created_at);
+create table if not exists agent_skills (
+  id text primary key,
+  user_id text not null references users(id),
+  name text not null,
+  description text not null default '',
+  body text not null,
+  status text not null default 'proposed' check (status in ('proposed','active','off')),
+  uses int not null default 0,
+  doc_id text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists agent_skills_user_idx on agent_skills(user_id, created_at);
+create table if not exists library_items (
+  id text primary key,
+  user_id text not null references users(id),
+  title text not null,
+  kind text not null,
+  sha256 text,
+  bytes bigint not null default 0,
+  mime text,
+  filename text,
+  text text,
+  issued_at text,
+  expires_at text,
+  note text not null default '',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists library_items_user_idx on library_items(user_id, created_at);
 create table if not exists paper_notes (
   doc_id text not null,
   user_id text not null references users(id),
@@ -765,6 +797,47 @@ export class PgStore implements Store {
   }
   async setHomeData(id: string, data: HomeMessage['data']) {
     await this.pool.query(`update home_messages set data = $2 where id = $1`, [id, data ? JSON.stringify(data) : null])
+  }
+  private skillRow = (x: any): AgentSkill => ({ ...x, uses: Number(x.uses), created_at: iso(x.created_at)!, updated_at: iso(x.updated_at)! })
+  async listSkills(userId: string) {
+    const r = await this.pool.query(`select * from agent_skills where user_id = $1 order by created_at, id`, [userId])
+    return r.rows.map(this.skillRow)
+  }
+  async addSkill(x: Omit<AgentSkill, 'created_at' | 'updated_at'>) {
+    const r = await this.pool.query(`insert into agent_skills(id, user_id, name, description, body, status, uses, doc_id) values ($1,$2,$3,$4,$5,$6,$7,$8) returning *`, [x.id, x.user_id, x.name, x.description, x.body, x.status, x.uses, x.doc_id])
+    return this.skillRow(r.rows[0])
+  }
+  async updateSkill(userId: string, id: string, patch: Partial<Pick<AgentSkill, 'name' | 'description' | 'body' | 'status' | 'uses'>>) {
+    const keys = (['name', 'description', 'body', 'status', 'uses'] as const).filter((k) => k in patch)
+    if (!keys.length) return (await this.pool.query(`select * from agent_skills where user_id = $1 and id = $2`, [userId, id])).rows.map(this.skillRow)[0] ?? null
+    const set = keys.map((k, i) => `${k} = $${i + 3}`).join(', ')
+    const r = await this.pool.query(`update agent_skills set ${set}, updated_at = now() where user_id = $1 and id = $2 returning *`, [userId, id, ...keys.map((k) => patch[k] ?? null)])
+    return r.rows.map(this.skillRow)[0] ?? null
+  }
+  async deleteSkill(userId: string, id: string) {
+    await this.pool.query(`DELETE FROM agent_skills WHERE user_id = $1 AND id = $2`, [userId, id])
+  }
+  private libRow = (x: any): LibraryItem => ({ ...x, bytes: Number(x.bytes), created_at: iso(x.created_at)!, updated_at: iso(x.updated_at)! })
+  async listLibrary(userId: string) {
+    const r = await this.pool.query(`select * from library_items where user_id = $1 order by created_at, id`, [userId])
+    return r.rows.map(this.libRow)
+  }
+  async addLibraryItem(x: Omit<LibraryItem, 'created_at' | 'updated_at'>) {
+    const r = await this.pool.query(
+      `insert into library_items(id, user_id, title, kind, sha256, bytes, mime, filename, text, issued_at, expires_at, note) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning *`,
+      [x.id, x.user_id, x.title, x.kind, x.sha256, x.bytes, x.mime, x.filename, x.text, x.issued_at, x.expires_at, x.note],
+    )
+    return this.libRow(r.rows[0])
+  }
+  async updateLibraryItem(userId: string, id: string, patch: Partial<Pick<LibraryItem, 'title' | 'kind' | 'text' | 'issued_at' | 'expires_at' | 'note'>>) {
+    const keys = (['title', 'kind', 'text', 'issued_at', 'expires_at', 'note'] as const).filter((k) => k in patch)
+    if (!keys.length) return (await this.pool.query(`select * from library_items where user_id = $1 and id = $2`, [userId, id])).rows.map(this.libRow)[0] ?? null
+    const set = keys.map((k, i) => `${k} = $${i + 3}`).join(', ')
+    const r = await this.pool.query(`update library_items set ${set}, updated_at = now() where user_id = $1 and id = $2 returning *`, [userId, id, ...keys.map((k) => patch[k] ?? null)])
+    return r.rows.map(this.libRow)[0] ?? null
+  }
+  async deleteLibraryItem(userId: string, id: string) {
+    await this.pool.query(`DELETE FROM library_items WHERE user_id = $1 AND id = $2`, [userId, id])
   }
   async listMemories(userId: string) {
     const r = await this.pool.query(`select * from user_memories where user_id = $1 order by created_at, id`, [userId])

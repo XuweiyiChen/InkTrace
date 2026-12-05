@@ -18,6 +18,7 @@ import { texLang, docxLanguage, strikePackages } from './texlang'
 import { compileDir, engineFor, isTextPath, normalizePath, snapshotHash, type Compiler, type Snapshot } from '@inktrace/document-core'
 import type { BlobStore } from './blobs'
 import { L, LocalMsg, MsgError } from './i18n'
+import { BID_FIELDS, BID_INFO, BID_PRICES, BID_REQUIREMENTS, fieldsTex, parseJson, readInfo, readPrices, readRequirements } from '@inktrace/document-core'
 import type { Msg } from '@inktrace/i18n'
 
 export interface TexConfig {
@@ -26,6 +27,8 @@ export interface TexConfig {
   pandoc: string
   /** PDF to text (poppler-utils), for the agent to read PDFs in a project (default: pdftotext on PATH) */
   pdftotext?: string
+  /** LibreOffice (soffice), to import old Word files (.doc); null: not on this server */
+  soffice?: string | null
   sandbox: 'bwrap' | 'none'
   dataDir: string
   assetsDir: string
@@ -575,7 +578,10 @@ export class TexToolchain {
         // keep SyncTeX next to its PDF: a point on the page leads back to a file and line
         const sync = path.join(cwd, base + '.synctex.gz')
         if (existsSync(sync)) await copyFile(sync, pdf.replace(/\.pdf$/, '.synctex.gz'))
-        await pruneDir(outDir, 8)
+        // and its .aux: the pages and numbers of labels, for a Word export of the same text
+        const aux = path.join(cwd, base + '.aux')
+        if (existsSync(aux)) await copyFile(aux, pdf.replace(/\.pdf$/, '.aux'))
+        await pruneDir(outDir, 12)
       }
     } catch {
       /* no pdf */
@@ -928,6 +934,62 @@ export class TexToolchain {
     })
   }
 
+  /**
+   * A large scan made smaller for a document: at most 2480 pixels on its long side (A4 at 300
+   * dpi), JPEG; a PNG with transparency stays PNG. Needs the figure Python (it has Pillow);
+   * without it, or when it would not be smaller, the bytes come back as they were.
+   */
+  async compressImage(bytes: Buffer, mime: string): Promise<{ bytes: Buffer; mime: string }> {
+    const py = this.cfg.figurePython
+    if (!py || !/^image\/(jpeg|png)$/.test(mime) || bytes.length < 1_500_000) return { bytes, mime }
+    const jobDir = path.join(this.cfg.dataDir, 'jobs', `img-${randomBytes(6).toString('hex')}`)
+    try {
+      await mkdir(jobDir, { recursive: true })
+      await writeFile(path.join(jobDir, 'in'), bytes)
+      await writeFile(
+        path.join(jobDir, 'shrink.py'),
+        [
+          'from PIL import Image',
+          'im = Image.open("in")',
+          'im.thumbnail((2480, 2480))',
+          'if im.mode in ("RGBA", "LA", "P") and "transparency" in im.info or im.mode in ("RGBA", "LA"):',
+          '    im.save("out.png", optimize=True)',
+          'else:',
+          '    im.convert("RGB").save("out.jpg", quality=85, optimize=True)',
+        ].join('\n'),
+      )
+      const home = path.resolve(py, '..', '..', '..')
+      await this.run(py, ['shrink.py'], { jobDir, cwd: jobDir, timeoutMs: 60_000, ro: [home], env: { PYTHONDONTWRITEBYTECODE: '1' } })
+      for (const [f, m] of [['out.jpg', 'image/jpeg'], ['out.png', 'image/png']] as const) {
+        const out = await readFile(path.join(jobDir, f)).catch(() => null)
+        if (out && out.length < bytes.length) return { bytes: out, mime: m }
+      }
+      return { bytes, mime }
+    } finally {
+      await rm(jobDir, { recursive: true, force: true })
+    }
+  }
+
+  /** this server can turn an old Word file (.doc) into a .docx */
+  get docReady() {
+    return !!this.cfg.soffice
+  }
+  /** An old Word file (.doc) as a .docx, by LibreOffice, in the sandbox. */
+  async docToDocx(doc: Buffer): Promise<Buffer> {
+    if (!this.cfg.soffice) throw new MsgError(L('这台服务器没有装 LibreOffice，不能导入旧版 .doc：请在 Word 或 WPS 里另存为 .docx 再导入；也可以把 .doc 放进项目，agent 能读它的文字'))
+    const jobDir = path.join(this.cfg.dataDir, 'jobs', 'doc-' + randomBytes(6).toString('hex'))
+    await mkdir(jobDir, { recursive: true })
+    try {
+      await writeFile(path.join(jobDir, 'in.doc'), doc)
+      const r = await this.run(this.cfg.soffice, ['-env:UserInstallation=file://' + path.join(jobDir, 'lo'), '--headless', '--norestore', '--convert-to', 'docx', '--outdir', jobDir, 'in.doc'], { jobDir, cwd: jobDir, timeoutMs: this.cfg.convertTimeoutMs ? this.cfg.convertTimeoutMs * 3 : 240_000 })
+      const out = await readFile(path.join(jobDir, 'in.docx')).catch(() => null)
+      if (!out) throw new MsgError(L('转换 .doc 失败：{0}', ((r.timedOut ? 'timed out' : r.stderr || r.stdout) || `exit ${r.code}`).trim().slice(0, 300)))
+      return out
+    } finally {
+      await rm(jobDir, { recursive: true, force: true })
+    }
+  }
+
   // ---------------------------------------------------------------- import
   async docxToLatex(docx: Buffer): Promise<ImportedProject> {
     const jobDir = path.join(this.cfg.dataDir, 'jobs', 'import-' + randomBytes(6).toString('hex'))
@@ -978,7 +1040,7 @@ export class TexToolchain {
    * A file people put in a project, as text for the agent to read: Word and OpenDocument as
    * LaTeX (the body only), a PDF as its text.
    */
-  async readableText(kind: 'docx' | 'odt' | 'pdf', bytes: Buffer): Promise<string> {
+  async readableText(kind: 'docx' | 'odt' | 'pdf' | 'doc', bytes: Buffer): Promise<string> {
     const jobDir = path.join(this.cfg.dataDir, 'jobs', 'read-' + randomBytes(6).toString('hex'))
     await mkdir(jobDir, { recursive: true })
     try {
@@ -987,6 +1049,9 @@ export class TexToolchain {
       const r =
         kind === 'pdf'
           ? await this.run(this.cfg.pdftotext ?? 'pdftotext', ['-layout', '-enc', 'UTF-8', 'in.pdf', '-'], how)
+          : kind === 'doc'
+            ? // an old Word file: its text, table cells ending in tabs (the system's Python reads it; no office suite needed)
+              await copyFile(path.join(this.cfg.assetsDir, 'doctext.py'), path.join(jobDir, 'doctext.py')).then(() => this.run('python3', ['-I', 'doctext.py', 'in.doc'], how))
           : await this.run(this.cfg.pandoc, ['in.' + kind, '-f', kind, '-t', 'latex', '--wrap=none', ...(kind === 'docx' ? ['--track-changes=accept'] : [])], how)
       // said to the agent, in English like the rest of what it reads
       if (r.code !== 0) throw new Error((r.timedOut ? 'timed out' : (r.stderr || r.stdout).trim().slice(0, 300)) || `exit ${r.code}`)
@@ -997,13 +1062,66 @@ export class TexToolchain {
   }
 
   // ---------------------------------------------------------------- export
-  async latexToDocx(docId: string, snap: Snapshot, blobs: BlobStore, referenceDoc: string | null): Promise<string> {
+  /**
+   * Word from the LaTeX, as close to the PDF as pandoc allows: page references and numbers come
+   * from the typeset run (`aux`), so a scoring index shows its pages; PDF scans become their pages
+   * as pictures; signatures and seals are pictures; \newpage is a page break; a table of contents
+   * is Word's own.
+   */
+  async latexToDocx(docId: string, snap: Snapshot, blobs: BlobStore, referenceDoc: string | null, opts: { aux?: string | null } = {}): Promise<string> {
     if (!snap.main) throw new MsgError(L('没有找到主文件'))
     const jobDir = path.join(this.cfg.dataDir, 'jobs', `docx-${docId}-${randomBytes(4).toString('hex')}`)
     try {
-      await this.materialize(jobDir, snap, blobs)
+      const labels = auxLabels(opts.aux ?? '')
+      const word = { ...snap, texts: snap.texts.map((t) => ({ ...t })) }
+      // a bid's commands, with the pages written in
+      const info = word.texts.find((t) => t.path === BID_INFO)
+      const generated = word.texts.find((t) => t.path === BID_FIELDS)
+      if (info && generated) {
+        const text = (p: string) => word.texts.find((t) => t.path === p)?.text
+        const pages = (id: string) => {
+          const a = labels.get('req:' + id)?.page
+          const b = labels.get('req:' + id + '-end')?.page
+          return a ? (b && b !== a ? `P${a}–${b}` : `P${a}`) : '/'
+        }
+        generated.text = fieldsTex(readInfo(parseJson(info.text).value), text(BID_PRICES) === undefined ? null : readPrices(parseJson(text(BID_PRICES)).value), text(BID_REQUIREMENTS) === undefined ? null : readRequirements(parseJson(text(BID_REQUIREMENTS)).value), { word: true, pages })
+      }
+      const pdfs = new Set<string>()
+      for (const t of word.texts) {
+        if (!/\.tex$/i.test(t.path)) continue
+        t.text = t.text
+          .replace(/\\pageref\*?\{([^}]+)\}/g, (m, k) => labels.get(k)?.page ?? m)
+          .replace(/\\(?:auto|c|C)?ref\*?\{([^}]+)\}/g, (m, k) => labels.get(k)?.num ?? m)
+          .replace(/\\(?:BidMaterial|includepdf)(?:\[[^\]]*\])?\{([^}]+\.pdf)\}/gi, (_m, p) => (pdfs.add(p), `\\INKPDFPAGES{${p}}`))
+          .replace(/\\BidMaterial\{([^}]+)\}/g, '\\includegraphics[width=\\linewidth]{$1}')
+      }
+      // simple signatures and seals, before the document's own definitions
+      const main = word.texts.find((t) => t.path === snap.main)
+      if (main) main.text = main.text.replace(/(\\documentclass(?:\[[^\]]*\])?\{[^}]*\}[^\n]*\n)/, '$1\\newcommand{\\InkSign}[2]{\\includegraphics[height=1.2cm]{#1}}\n\\newcommand{\\InkStamp}[2]{\\includegraphics[height=3cm]{#1}}\n\\newcommand{\\InkDate}[1]{#1}\n')
+      await this.materialize(jobDir, word, blobs)
       const mainDir = path.dirname(path.join(jobDir, snap.main))
-      const args = [path.basename(snap.main), '-f', 'latex', '-t', 'docx', '-o', path.join(jobDir, '.inktrace-out.docx'), '--resource-path=' + [mainDir, jobDir].join(':')]
+      // a PDF scan: its pages as pictures (Word does not show PDF pictures)
+      for (const p of pdfs) {
+        const at = [path.join(mainDir, p), path.join(jobDir, p)].find((f) => existsSync(f))
+        let pics: string[] = []
+        if (at) {
+          const prefix = at.replace(/\.pdf$/i, '') + '-inkpage'
+          await this.run('pdftoppm', ['-r', '110', '-png', at, prefix], { jobDir, cwd: jobDir, timeoutMs: 120_000 })
+          pics = (await readdir(path.dirname(prefix)).catch(() => [] as string[]))
+            .filter((f) => f.startsWith(path.basename(prefix)) && f.endsWith('.png'))
+            .sort((a, b) => Number(/-(\d+)\.png$/.exec(a)?.[1]) - Number(/-(\d+)\.png$/.exec(b)?.[1]))
+            .map((f) => path.relative(mainDir, path.join(path.dirname(prefix), f)))
+        }
+        const body = pics.length ? pics.map((f) => `\\includegraphics[width=\\linewidth]{${f}}`).join('\n\n\\newpage\n\n') : `\\textbf{(${p})}`
+        for (const t of word.texts) {
+          if (!t.text.includes(`\\INKPDFPAGES{${p}}`)) continue
+          t.text = t.text.split(`\\INKPDFPAGES{${p}}`).join(body)
+          await writeFile(path.join(jobDir, t.path), t.text)
+        }
+      }
+      await writeFile(path.join(jobDir, '.inktrace-docx.lua'), DOCX_LUA)
+      const args = [path.basename(snap.main), '-f', 'latex+raw_tex', '-t', 'docx', '-o', path.join(jobDir, '.inktrace-out.docx'), '--resource-path=' + [mainDir, jobDir].join(':'), '--lua-filter=' + path.join(jobDir, '.inktrace-docx.lua')]
+      if (word.texts.some((t) => /\tableofcontents/.test(t.text))) args.push('--toc')
       if (referenceDoc) {
         await copyFile(referenceDoc, path.join(jobDir, '.inktrace-reference.docx'))
         args.push('--reference-doc=' + path.join(jobDir, '.inktrace-reference.docx'))
@@ -1186,3 +1304,22 @@ export function parseLog(log: string, main: string, cwd?: string): TexIssue[] {
   }
   return issues
 }
+
+/** \newlabel{key}{{number}{page}…} in an .aux: what \ref and \pageref print */
+export function auxLabels(aux: string) {
+  const out = new Map<string, { num: string; page: string }>()
+  for (const m of aux.matchAll(/\\newlabel\{([^}]+)\}\{\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}\{([^{}]*)\}/g)) out.set(m[1], { num: m[2].replace(/\\[a-zA-Z@]+\s*/g, '').trim(), page: m[3].trim() })
+  return out
+}
+
+/** pandoc, for Word: \newpage and \clearpage as page breaks */
+const DOCX_LUA = String.raw`local function isbreak(t)
+  return t:match('^%s*\\newpage') or t:match('^%s*\\clearpage') or t:match('^%s*\\pagebreak') or t:match('^%s*\\cleardoublepage')
+end
+function RawBlock(el)
+  if el.format:match('tex') and isbreak(el.text) then return pandoc.RawBlock('openxml', '<w:p><w:r><w:br w:type="page"/></w:r></w:p>') end
+end
+function RawInline(el)
+  if el.format:match('tex') and isbreak(el.text) then return pandoc.RawInline('openxml', '<w:r><w:br w:type="page"/></w:r>') end
+end
+`

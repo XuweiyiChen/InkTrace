@@ -1,0 +1,39 @@
+% !TEX program = xelatex
+% 报价文件：金额来自 bid/prices.json（单价、权重、限价），合计和大写由 InkTrace 算好。
+\documentclass[UTF8,a4paper,zihao=-4]{ctexart}
+\usepackage[margin=2cm]{geometry}
+\usepackage[hidelinks]{hyperref}
+\input{bid/fields}
+\setlength{\parskip}{0.4em}
+
+\begin{document}
+\BidCover{报价文件}
+\tableofcontents
+\newpage
+
+\section{投标函}
+致\BidBuyer：
+
+\begin{enumerate}
+  \item 我方已仔细研究了“\BidProject”（项目编号：\BidNo）招标文件的全部内容，愿意以人民币\textbf{\BidTotalUpper}（\BidTotal）的投标总报价，按招标文件要求承担本项目。
+  \item 本投标的有效期：\BidValidity。
+  \item 如我方中标，我方将按招标文件规定提交履约保证金。投标保证金：\BidBond。
+\end{enumerate}
+
+\vspace{2em}
+\noindent 投标人（盖章）：\underline{\hspace{6cm}}
+
+\noindent 全权代表（签字）：\underline{\hspace{4.5cm}}
+
+\noindent 日期：\underline{\hspace{4cm}}
+
+\section{开标一览表}
+\BidPriceTable
+
+\vspace{1em}
+\noindent 投标人（盖章）：\underline{\hspace{6cm}}
+
+\section{报价明细表}
+\BidPriceDetail
+
+\end{document}
