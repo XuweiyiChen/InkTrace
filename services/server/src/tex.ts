@@ -11,6 +11,7 @@ import { spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { constants, existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs'
 import { totalmem } from 'node:os'
+import { StringDecoder } from 'node:string_decoder'
 import { copyFile, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { unzipSync } from 'fflate'
@@ -371,8 +372,11 @@ export class TexToolchain {
           child.kill('SIGKILL')
         }
       }
+      // a character split between two chunks is decoded whole (Chinese is three bytes)
+      const outText = new StringDecoder('utf8')
+      const errText = new StringDecoder('utf8')
       child.stdout.on('data', (d: Buffer) => {
-        const text = d.toString('utf8')
+        const text = outText.write(d)
         if (stdout.length < cap) stdout += text
         if (!opts.keep || settled) return
         tail = (tail + text).slice(-400)
@@ -384,7 +388,7 @@ export class TexToolchain {
         }
       })
       child.stderr.on('data', (d: Buffer) => {
-        if (stderr.length < cap) stderr += d.toString('utf8')
+        if (stderr.length < cap) stderr += errText.write(d)
       })
       let timedOut = false
       const timer = setTimeout(() => {
@@ -993,6 +997,45 @@ export class TexToolchain {
   }
 
   // ---------------------------------------------------------------- import
+  /**
+   * Pictures Word keeps as Windows metafiles (EMF, WMF: drawings, some scans) TeX cannot read, and
+   * one stops the whole document compiling: they become PDFs (LibreOffice), drawn in the box Word
+   * gave them without stretching; without LibreOffice, or if it fails, a note where each was.
+   */
+  private async windowsPictures(jobDir: string, out: string, cjk: boolean) {
+    const found: string[] = []
+    const walk = async (rel: string) => {
+      for (const e of await readdir(path.join(out, rel), { withFileTypes: true }).catch(() => [])) {
+        const p = rel ? `${rel}/${e.name}` : e.name
+        if (e.isDirectory()) await walk(p)
+        else if (/\.(emf|wmf)$/i.test(e.name)) found.push(p)
+      }
+    }
+    await walk('')
+    if (!found.length) return
+    const converted = new Set<string>()
+    if (this.cfg.soffice) {
+      const ro = existsSync('/etc/libreoffice') ? ['/etc/libreoffice'] : []
+      for (const dir of new Set(found.map((f) => path.posix.dirname(f)))) {
+        const names = found.filter((f) => path.posix.dirname(f) === dir).map((f) => path.posix.basename(f))
+        await this.run(this.cfg.soffice, ['-env:UserInstallation=file://' + path.join(jobDir, 'lo'), '--headless', '--norestore', '--convert-to', 'pdf', '--outdir', '.', ...names], { jobDir, cwd: path.join(out, dir), ro, timeoutMs: 240_000 })
+        for (const n of names) if (existsSync(path.join(out, dir, n.replace(/\.(emf|wmf)$/i, '.pdf')))) converted.add(`${dir}/${n}`)
+      }
+    }
+    const texFile = path.join(out, 'main.tex')
+    let tex = await readFile(texFile, 'utf8')
+    for (const f of found) {
+      const esc = f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      tex = tex.replace(new RegExp(`\\\\includegraphics(\\[[^\\]]*\\])?\\{${esc}\\}`, 'g'), (_m, opt: string | undefined) =>
+        converted.has(f)
+          ? `\\includegraphics${opt ? opt.replace(/\]$/, ',keepaspectratio]') : ''}{${f.replace(/\.(emf|wmf)$/i, '.pdf')}}`
+          : `\\fbox{${cjk ? '图片' : 'Picture'} \\detokenize{${path.posix.basename(f)}}${cjk ? '：这种格式（Windows 图元文件）转换不了' : ': this format (a Windows metafile) could not be converted'}}`,
+      )
+      await rm(path.join(out, f), { force: true })
+    }
+    await writeFile(texFile, tex)
+  }
+
   async docxToLatex(docx: Buffer): Promise<ImportedProject> {
     const jobDir = path.join(this.cfg.dataDir, 'jobs', 'import-' + randomBytes(6).toString('hex'))
     await mkdir(jobDir, { recursive: true })
@@ -1031,6 +1074,7 @@ export class TexToolchain {
       )
       if (r.code !== 0) throw new MsgError(L('pandoc 转换失败：{0}', (r.stderr || r.stdout).trim().slice(0, 300)))
       const res: ImportedProject = { texts: [], blobs: [], main: 'main.tex', compiler: cjk ? 'xelatex' : langVars.length ? lang.compiler : 'pdflatex', warnings: r.stderr.split('\n').map((s) => s.trim()).filter(Boolean).slice(0, 50) }
+      await this.windowsPictures(jobDir, out, cjk)
       await collect(out, '', res)
       return res
     } finally {
@@ -1097,16 +1141,17 @@ export class TexToolchain {
         if (!/\.tex$/i.test(t.path)) continue
         if (bid && t.path !== BID_FIELDS) t.text = bidForWord(t.text, bid.info, bid.prices, bid.reqs, pages)
         t.text = outsideVerb(t.text, (s) =>
-          s
+          plainTableSpecs(s)
             .replace(/\\pageref\*?\{([^}]+)\}/g, (m, k) => labels.get(k)?.page ?? m)
             .replace(/\\(?:auto|c|C)?ref\*?\{([^}]+)\}/g, (m, k) => labels.get(k)?.num ?? m)
             .replace(/\\(?:BidMaterial|includepdf)(?:\[[^\]]*\])?\{([^}]+\.pdf)\}/gi, (_m, p) => (pdfs.add(p), `\\INKPDFPAGES{${p}}`))
             .replace(/\\BidMaterial\{([^}]+)\}/g, '\\includegraphics[width=\\linewidth]{$1}'),
         )
       }
-      // simple signatures and seals, before the document's own definitions
+      // simple signatures and seals, before the document's own definitions; and the underlines of
+      // Chinese text (Word files come in with \ul as \CJKunderline): pandoc drops what it doesn't know, text and all
       const main = word.texts.find((t) => t.path === snap.main)
-      if (main) main.text = main.text.replace(/(\\documentclass(?:\[[^\]]*\])?\{[^}]*\}[^\n]*\n)/, '$1\\newcommand{\\InkSign}[2]{\\includegraphics[height=1.2cm]{#1}}\n\\newcommand{\\InkStamp}[2]{\\includegraphics[height=3cm]{#1}}\n\\newcommand{\\InkDate}[1]{#1}\n')
+      if (main) main.text = main.text.replace(/(\\documentclass(?:\[[^\]]*\])?\{[^}]*\}[^\n]*\n)/, '$1\\newcommand{\\InkSign}[2]{\\includegraphics[height=1.2cm]{#1}}\n\\newcommand{\\InkStamp}[2]{\\includegraphics[height=3cm]{#1}}\n\\newcommand{\\InkDate}[1]{#1}\n\\newcommand{\\CJKunderline}[1]{\\underline{#1}}\n\\newcommand{\\CJKunderdblline}[1]{\\underline{#1}}\n\\newcommand{\\CJKunderwave}[1]{\\underline{#1}}\n\\newcommand{\\CJKunderdot}[1]{\\underline{#1}}\n\\newcommand{\\CJKsout}[1]{\\sout{#1}}\n')
       await this.materialize(jobDir, word, blobs)
       const mainDir = path.dirname(path.join(jobDir, snap.main))
       // a PDF scan: its pages as pictures (Word does not show PDF pictures)
@@ -1130,15 +1175,19 @@ export class TexToolchain {
       }
       await writeFile(path.join(jobDir, '.inktrace-docx.lua'), DOCX_LUA)
       const args = [path.basename(snap.main), '-f', 'latex+raw_tex', '-t', 'docx', '-o', path.join(jobDir, '.inktrace-out.docx'), '--resource-path=' + [mainDir, jobDir].join(':'), '--lua-filter=' + path.join(jobDir, '.inktrace-docx.lua')]
-      if (word.texts.some((t) => /\tableofcontents/.test(t.text))) args.push('--toc')
+      if (word.texts.some((t) => /\\tableofcontents\b/.test(t.text))) args.push('--toc')
       if (referenceDoc) {
         await copyFile(referenceDoc, path.join(jobDir, '.inktrace-reference.docx'))
         args.push('--reference-doc=' + path.join(jobDir, '.inktrace-reference.docx'))
       }
       const bibs = snap.texts.filter((t) => t.path.endsWith('.bib')).map((t) => path.join(jobDir, t.path))
       if (bibs.length) args.push('--citeproc', ...bibs.map((b) => '--bibliography=' + b))
-      const r = await this.run(this.cfg.pandoc, args, { jobDir, cwd: mainDir, timeoutMs: this.cfg.convertTimeoutMs ?? 60_000 })
-      if (r.code !== 0) throw new MsgError(L('pandoc 导出失败：{0}', (r.stderr || r.stdout).trim().slice(0, 300)))
+      // a bid volume can have hundreds of scans: pandoc takes minutes to put them in, not seconds
+      const pictures = word.blobs.length + (word.texts.map((t) => (t.text.match(/\\includegraphics/g) ?? []).length).reduce((x, y) => x + y, 0))
+      const limit = Math.max(this.cfg.convertTimeoutMs ?? 60_000, Math.min(900_000, 60_000 + pictures * 2_000))
+      const r = await this.run(this.cfg.pandoc, args, { jobDir, cwd: mainDir, timeoutMs: limit })
+      if (r.timedOut) throw new MsgError(L('导出 Word 超时（{0} 秒）：图片太多或太大', Math.round(limit / 1000)))
+      if (r.code !== 0) throw new MsgError(L('pandoc 导出失败：{0}', ((r.stderr || r.stdout).trim() || `exit ${r.code}`).slice(0, 300)))
       const out = path.join(this.cfg.dataDir, 'exports', `${docId}-${randomBytes(4).toString('hex')}.docx`)
       await mkdir(path.dirname(out), { recursive: true })
       await copyFile(path.join(jobDir, '.inktrace-out.docx'), out)
@@ -1159,6 +1208,50 @@ export class TexToolchain {
     ])
     return { latexmk: first(a), pandoc: first(b), sandbox: this.cfg.sandbox, fastPreview: this.fast }
   }
+}
+
+/** the index just after the group that opens at `at` (a "{"), or -1 */
+function groupEnd(s: string, at: number) {
+  let depth = 0
+  for (let i = at; i < s.length; i++) {
+    if (s[i] === '\\') i++
+    else if (s[i] === '{') depth++
+    else if (s[i] === '}' && --depth === 0) return i + 1
+  }
+  return -1
+}
+/**
+ * Tables as pandoc reads them whole. Word files come into LaTeX with columns like
+ * >{\centering\arraybackslash}p{…}, and pandoc's reader empties every cell of such a column that
+ * holds only a number (a 序号, a quantity, a price cap) and loses a \multicolumn with one; so for
+ * Word the columns keep their widths without those, and a merged cell is a plain l, c or r.
+ */
+export function plainTableSpecs(text: string): string {
+  const strip = (spec: string) => {
+    let out = ''
+    for (let i = 0; i < spec.length; ) {
+      if ((spec[i] === '>' || spec[i] === '<') && spec[i + 1] === '{') {
+        const e = groupEnd(spec, i + 1)
+        if (e < 0) return spec
+        i = e
+      } else out += spec[i++]
+    }
+    return out
+  }
+  const re = /\\begin\{(?:longtable|tabular)\}(?:\[[^\]]*\])?\{|\\multicolumn\{\d+\}\{/g
+  let out = ''
+  let from = 0
+  for (let m; (m = re.exec(text)); ) {
+    const open = m.index + m[0].length - 1
+    const end = groupEnd(text, open)
+    if (end < 0) continue
+    const spec = text.slice(open + 1, end - 1)
+    const plain = m[0].startsWith('\\multicolumn') ? (/\\centering/.test(spec) ? 'c' : /\\raggedleft/.test(spec) ? 'r' : 'l') : strip(spec)
+    out += text.slice(from, open + 1) + plain + '}'
+    from = end
+    re.lastIndex = end
+  }
+  return out + text.slice(from)
 }
 
 function sha256(b: Buffer | Uint8Array): string {

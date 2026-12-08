@@ -1,6 +1,6 @@
 /** A bid written as data and text: the data made into commands every volume uses. */
 import { describe, expect, it } from 'vitest'
-import { BID_FIELDS, bidForWord, cnDate, fieldsTex, itemPrice, partsSum, priceTotal, readInfo, readPrices, readRequirements, reqAnchors, rmbUpper, texEscape, withBidFiles } from '../src/bid'
+import { BID_FIELDS, bidForWord, cnDate, fieldsTex, itemPrice, partsSum, priceTotal, readInfo, readPrices, readRequirements, reqAnchors, rmbParse, rmbUpper, RMB_UPPER, texEscape, withBidFiles } from '../src/bid'
 
 describe('amounts in RMB capitals', () => {
   it('writes them the way bids and cheques do', () => {
@@ -22,6 +22,21 @@ describe('amounts in RMB capitals', () => {
       [118000, '壹拾壹万捌仟元整'],
     ]
     for (const [n, s] of cases) expect([n, rmbUpper(n)]).toEqual([n, s])
+  })
+})
+
+describe('amounts in RMB capitals, read', () => {
+  it('reads what rmbUpper writes, and the forms people type', () => {
+    for (const n of [0.5, 0.05, 1, 10, 15, 101, 1010, 10001, 100000, 118000, 200500, 250080, 360900, 1000000.3, 123456789.12, 2000000000]) expect(rmbParse(rmbUpper(n))).toBeCloseTo(n, 2)
+    expect(rmbParse('贰拾伍万零玖佰圆整')).toBe(250900)
+    expect(rmbParse('拾万元整')).toBe(100000)
+    expect(rmbParse('壹佰元正')).toBe(100)
+    expect(rmbParse('三百元')).toBe(null)
+    const line = '投标总价：人民币贰拾万零伍佰元整（￥200,000.00），另加伍角。'
+    expect([...line.matchAll(RMB_UPPER)].map((m) => [m[0], rmbParse(m[0])])).toEqual([
+      ['贰拾万零伍佰元整', 200500],
+      ['伍角', 0.5],
+    ])
   })
 })
 

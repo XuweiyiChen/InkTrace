@@ -263,6 +263,44 @@ export function rmbUpper(amount: number): string {
   return (neg ? '负' : '') + out
 }
 
+/** Amounts in RMB capitals in a text, as written and as numbers: 贰拾伍万零玖佰元整 → 250900. */
+export const RMB_UPPER = /负?[零壹贰叁肆伍陆柒捌玖拾佰仟万亿]+[元圆](?:整|正|[零壹贰叁肆伍陆柒捌玖]角(?:[零壹贰叁肆伍陆柒捌玖]分)?|零?[壹贰叁肆伍陆柒捌玖]分)?|[零壹贰叁肆伍陆柒捌玖]角(?:[零壹贰叁肆伍陆柒捌玖]分)?/g
+export function rmbParse(s: string): number | null {
+  const digit: Record<string, number> = { 零: 0, 壹: 1, 贰: 2, 叁: 3, 肆: 4, 伍: 5, 陆: 6, 柒: 7, 捌: 8, 玖: 9 }
+  const unit: Record<string, number> = { 拾: 10, 佰: 100, 仟: 1000 }
+  const m = /^(负)?([零壹贰叁肆伍陆柒捌玖拾佰仟万亿]*)(?:[元圆])?(?:整|正)?(?:([零壹贰叁肆伍陆柒捌玖])角)?(?:零?([零壹贰叁肆伍陆柒捌玖])分)?$/.exec(s.trim())
+  if (!m || (!m[2] && !m[3] && !m[4])) return null
+  // yuan: groups split by 亿 and 万, each a number under 10000
+  let yuan = 0
+  let rest = m[2]
+  for (const [big, mult] of [['亿', 1e8], ['万', 1e4]] as const) {
+    const at = rest.indexOf(big)
+    if (at < 0) continue
+    const g = group(rest.slice(0, at))
+    if (g === null) return null
+    yuan += g * mult
+    rest = rest.slice(at + 1)
+  }
+  const g = group(rest)
+  if (g === null) return null
+  yuan += g
+  const cents = (m[3] ? digit[m[3]] * 10 : 0) + (m[4] ? digit[m[4]] : 0)
+  const v = yuan + cents / 100
+  return m[1] ? -v : v
+  function group(t: string): number | null {
+    let n = 0
+    let d = 0
+    for (const c of t) {
+      if (c in digit) d = digit[c]
+      else if (c in unit) {
+        n += (d || (c === '拾' ? 1 : 0)) * unit[c]
+        d = 0
+      } else return null
+    }
+    return n + d
+  }
+}
+
 // ---- the LaTeX made from the data
 
 /** text for LaTeX: its special characters as text */

@@ -46,6 +46,7 @@ export async function renderProjects(mount: HTMLElement, go: (path: string) => v
           <button data-new="github">${icon('git')}<span><span class="m-t">${tr('从 GitHub 导入…')}</span><span class="m-d">${tr('一个仓库（或其中一个文件夹），导入后可以继续拉取和推送')}</span></span></button>
           <button data-new="contract">${icon('pen')}<span><span class="m-t">${tr('合同（示例）')}</span><span class="m-d">${tr('技术服务合同，甲乙双方签字盖章处会自动高亮')}</span></span></button>
           <button data-new="bid">${icon('pen')}<span><span class="m-t">${tr('标书（三卷）')}</span><span class="m-d">${tr('资信技术、资格响应、报价三卷，共用项目信息；要求清单、报价表、交标前检查')}</span></span></button>
+          <button data-new="bid-import">${icon('upload')}<span><span class="m-t">${tr('导入已有标书…')}</span><span class="m-d">${tr('几份 Word 标书（每份一卷）和招标文件：读出项目信息、报价和要求清单，标出应答位置，直接做交标前检查')}</span></span></button>
           <button data-new="blank">${icon('file')}<span><span class="m-t">${tr('空白项目')}</span><span class="m-d">${tr('按界面语言设好文档类、字体和编译器')}</span></span></button>
         </div>
       </div>
@@ -218,6 +219,112 @@ export async function renderProjects(mount: HTMLElement, go: (path: string) => v
     })
   }
 
+  /** a bid that already exists: its volumes (Word, .doc, .tex) and the tender, one bid project */
+  const bidImportDialog = () => {
+    const m = modal(
+      tr('导入已有标书'),
+      `<div class="drop" id="bdrop" tabindex="0" role="button"><strong>${tr('拖入标书的各卷和招标文件')}</strong>${tr('，或点击选择')}<br><span class="small">${tr('每份 Word（.docx、.doc）或 .tex 是一卷；招标文件可以是 Word、PDF 或文本。每个文件最大 400 MB')}</span></div>
+       <ul class="bimp-list" id="blist"></ul>
+       <div><label class="lbl" for="btitle">${tr('项目名称')}</label><input class="field" id="btitle" placeholder="${tr('默认：导入的标书')}"></div>
+       <div id="bstate" hidden><p class="small" id="btext"></p><div class="progress"><i id="bbar"></i></div></div>
+       <input type="file" id="bfile" multiple accept=".docx,.doc,.tex,.pdf,.txt,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,application/pdf" hidden>`,
+      `<button class="btn" data-close>${tr('取消')}</button><button class="btn primary" id="bgo" disabled>${icon('upload')}${tr('导入')}</button>`,
+    )
+    const files: Array<{ file: File; as: 'volume' | 'tender' }> = []
+    const tenderName = (n: string) => /招标文件|采购文件|磋商文件|谈判文件|询价文件|比选文件|招标公告|tender|rfp|rfq/i.test(n) && !/投标文件|响应文件|应答|报价文件/.test(n)
+    const list = m.root.querySelector<HTMLElement>('#blist')!
+    const go_ = m.root.querySelector<HTMLButtonElement>('#bgo')!
+    const draw = () => {
+      list.innerHTML = files
+        .map(
+          (f, i) => `<li><span class="grow">${esc(f.file.name)} <span class="muted small">${(f.file.size / 1024 / 1024).toFixed(1)} MB</span></span>
+          <select class="field xs" data-as="${i}"><option value="volume" ${f.as === 'volume' ? 'selected' : ''}>${tr('一卷标书')}</option><option value="tender" ${f.as === 'tender' ? 'selected' : ''}>${tr('招标文件')}</option></select>
+          <button class="btn ghost xs" type="button" data-rm="${i}" title="${tr('移除')}">${icon('x')}</button></li>`,
+        )
+        .join('')
+      go_.disabled = !files.some((f) => f.as === 'volume')
+    }
+    const add = (fl: FileList | null | undefined) => {
+      for (const f of Array.from(fl ?? [])) {
+        if (!/\.(docx|doc|tex|pdf|txt)$/i.test(f.name)) {
+          toast(tr('{0}：支持 .docx、.doc、.tex（各卷），招标文件也可以是 .pdf、.txt', f.name), 'err')
+          continue
+        }
+        if (!files.some((x) => x.file.name === f.name)) files.push({ file: f, as: tenderName(f.name) || /\.(pdf|txt)$/i.test(f.name) ? 'tender' : 'volume' })
+      }
+      draw()
+    }
+    const drop = m.root.querySelector<HTMLElement>('#bdrop')!
+    const input = m.root.querySelector<HTMLInputElement>('#bfile')!
+    drop.addEventListener('click', () => input.click())
+    drop.addEventListener('keydown', (e) => (e.key === 'Enter' || e.key === ' ') && input.click())
+    input.onchange = () => add(input.files)
+    drop.addEventListener('dragover', (e) => (e.preventDefault(), drop.classList.add('over')))
+    drop.addEventListener('dragleave', () => drop.classList.remove('over'))
+    drop.addEventListener('drop', (e) => {
+      e.preventDefault()
+      drop.classList.remove('over')
+      add(e.dataTransfer?.files)
+    })
+    list.addEventListener('change', (e) => {
+      const sel = (e.target as HTMLElement).closest<HTMLSelectElement>('[data-as]')
+      if (sel) files[Number(sel.dataset.as)].as = sel.value as 'volume' | 'tender'
+      draw()
+    })
+    list.addEventListener('click', (e) => {
+      const rm = (e.target as HTMLElement).closest<HTMLElement>('[data-rm]')
+      if (rm) files.splice(Number(rm.dataset.rm), 1)
+      draw()
+    })
+    go_.addEventListener('click', async () => {
+      go_.disabled = true
+      const st = m.root.querySelector<HTMLElement>('#bstate')!
+      const bar = m.root.querySelector<HTMLElement>('#bbar')!
+      const txt = m.root.querySelector<HTMLElement>('#btext')!
+      st.hidden = false
+      const failed: string[] = []
+      try {
+        txt.textContent = tr('正在创建项目…')
+        const r = await api<{ project: { id: string }; document: { id: string } }>('/v1/projects/import-bid', { title: m.root.querySelector<HTMLInputElement>('#btitle')!.value.trim() })
+        const doc = r.document.id
+        // the tender first: the volumes are read against it
+        const order = [...files.filter((f) => f.as === 'tender'), ...files.filter((f) => f.as === 'volume')]
+        for (const [i, f] of order.entries()) {
+          txt.textContent = tr('正在导入 {0}/{1}：{2}', i + 1, order.length, f.file.name)
+          bar.parentElement!.classList.remove('indet')
+          try {
+            await uploadFile(`/v1/docs/${encodeURIComponent(doc)}/bid/import?filename=${encodeURIComponent(f.file.name)}&as=${f.as}`, f.file, (x) => {
+              bar.style.width = Math.round(x * 100) + '%'
+              if (x >= 1) {
+                txt.textContent = f.as === 'volume' && /\.docx?$/i.test(f.file.name) ? tr('正在把 {0} 转换为 LaTeX…', f.file.name) : tr('正在导入 {0}/{1}：{2}', i + 1, order.length, f.file.name)
+                bar.parentElement!.classList.add('indet')
+              }
+            })
+          } catch (err) {
+            failed.push(`${f.file.name}：${err instanceof ApiError ? err.message : String(err)}`)
+          }
+        }
+        txt.textContent = tr('正在读出项目信息、报价和要求清单，找应答位置…')
+        bar.parentElement!.classList.add('indet')
+        const s = await api<{ filled: string[]; prices: number; requirements: number; located: number; answers: number; volumes: number }>(`/v1/docs/${encodeURIComponent(doc)}/bid/finish`, {})
+        m.close()
+        const parts = [
+          tr('{0} 卷', s.volumes),
+          s.filled.length ? tr('读出了 {0}', s.filled.join('、')) : '',
+          s.prices ? tr('{0} 个报价项', s.prices) : '',
+          s.requirements ? tr('{0} 条要求，标出 {1} 处应答', s.requirements, s.located) : '',
+        ].filter(Boolean)
+        toast(tr('导入完成：{0}。打开右侧“标书”面板核对，再做交标前检查。', parts.join('，')))
+        if (failed.length) toast(tr('有文件没导入：{0}', failed.join('；')), 'err')
+        go(`/project/${r.project.id}`)
+      } catch (err) {
+        txt.textContent = err instanceof ApiError ? err.message : String(err)
+        bar.parentElement!.classList.remove('indet')
+        go_.disabled = false
+      }
+    })
+  }
+
   app.addEventListener('click', (e) => {
     const t = e.target as HTMLElement
     const nav = t.closest<HTMLElement>('[data-go]')
@@ -235,6 +342,7 @@ export async function renderProjects(mount: HTMLElement, go: (path: string) => v
       app.querySelector<HTMLElement>('#new-menu')!.hidden = true
       if (nw.dataset.new === 'upload') return uploadDialog()
       if (nw.dataset.new === 'github') return githubImportDialog((id) => go(`/project/${id}`))
+      if (nw.dataset.new === 'bid-import') return bidImportDialog()
       return createFromTemplate(nw.dataset.new as 'sample' | 'blank' | 'contract' | 'bid')
     }
     const f = t.closest<HTMLElement>('[data-filter]')

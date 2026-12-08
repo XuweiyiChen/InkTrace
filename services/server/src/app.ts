@@ -64,6 +64,8 @@ import {
   BID_INFO,
   BID_PRICES,
   BID_REQUIREMENTS,
+  INFO_FIELDS,
+  type BidInfo,
   readInfo,
   readPrices,
   readRequirements,
@@ -74,6 +76,7 @@ import {
 import { AGENT_TOOLS, compileReport, proposalLine, workspaceBrief, workspaceSystem, type Runner } from './agent-brief'
 import { checkBid, type CheckInput } from './bidcheck'
 import { countMarks, extractRequirements, rowsOf } from './tender'
+import { guessInfo, isTenderName, locateAnswers, placeVolume, pricesFrom, scoresFrom, volumeFor, volumeRows, withInserts } from './bidimport'
 import * as Y from 'yjs'
 import { PROVIDERS, effortsOf, keyVendor, listKeyModels, type KeyProvider, type ModelSources } from '@inktrace/models'
 import { BlobStore, mimeOf } from './blobs'
@@ -1310,6 +1313,22 @@ export function createApp(store: Store, cfg: AppConfig) {
     await store.addMember({ project_id: project.id, user_id: u.uid, role: 'owner', added_by: u.uid })
     const document = await createWorkspace(project, files, u.uid, { name: filename, bytes }, title)
     return { project: await store.getProject(project.id), document, warnings: files.warnings.map((w) => render(w instanceof LocalMsg ? w : String(w), ctx.lang)) }
+  })
+
+  /**
+   * A bid that already exists (导入已有标书): an empty bid first; its volumes and the tender then
+   * come one file at a time (POST /v1/docs/:id/bid/import), and /bid/finish reads them.
+   */
+  on('POST', '/v1/projects/import-bid', async (ctx) => {
+    const u = await user(ctx)
+    const body = (await ctx.body()) ?? {}
+    const title = await freeTitle(u.uid, cleanName(String(body.title ?? '')) || render(L('导入的标书'), ctx.lang))
+    const project = await store.createProject({ id: rid('p'), title, owner_id: u.uid })
+    await store.addMember({ project_id: project.id, user_id: u.uid, role: 'owner', added_by: u.uid })
+    const info = infoJson({ ...readInfo({}), lang: ctx.lang.startsWith('zh') ? 'zh' : 'en' })
+    const files: ProjectFiles = { texts: [{ path: BID_INFO, text: info }, { path: BID_REQUIREMENTS, text: JSON.stringify({ source: '', items: [] }, null, 2) + '\n' }], blobs: [], main: '', compiler: 'xelatex', warnings: [] }
+    const document = await createWorkspace(project, files, u.uid, null, title)
+    return { project: await store.getProject(project.id), document }
   })
 
   on('GET', '/v1/projects/:projectId', async (ctx) => {
@@ -2758,6 +2777,164 @@ export function createApp(store: Store, cfg: AppConfig) {
       now: new Date(),
     })
   }
+
+  /** bid/info.json as people read it: the fields in the panel's order, then the volumes */
+  function infoJson(info: BidInfo) {
+    const o: Record<string, unknown> = {}
+    for (const f of INFO_FIELDS) o[f.key] = info[f.key] ?? ''
+    Object.assign(o, { volumes: info.volumes, extra: info.extra, lang: info.lang })
+    return JSON.stringify(o, null, 2) + '\n'
+  }
+  /** a text file's new content, written as the few lines that changed (who wrote the rest stays) */
+  function putText(y: Y.Doc, p: string, text: string) {
+    const f = fileByPath(y, p)
+    if (!f?.text) return void createTextFile(y, p, text)
+    const old = f.text.toString()
+    if (old !== text) applyEditsToYText(f.text, lineEdits(old, text))
+  }
+  const readJson = (y: Y.Doc, p: string) => parseJson(fileByPath(y, p)?.text?.toString()).value
+  /** \Req labels put in where answers are, each at its place (the rest of the text untouched) */
+  function putInserts(y: Y.Doc, inserts: ReturnType<typeof locateAnswers>['inserts']) {
+    for (const path of new Set(inserts.map((x) => x.path))) {
+      const f = fileByPath(y, path)
+      if (!f?.text) continue
+      const old = f.text.toString()
+      const lines = old.split('\n')
+      const starts: number[] = []
+      for (let i = 0, at = 0; i < lines.length; at += lines[i].length + 1, i++) starts.push(at)
+      const mine = inserts.filter((x) => x.path === path && x.line < lines.length)
+      const at = (x: (typeof mine)[number]) => starts[x.line] + (x.at === 'end' ? lines[x.line].length : 0)
+      for (const x of mine.sort((a, b) => at(b) - at(a))) f.text.insert(at(x), `\\Req{${x.id}}`)
+    }
+  }
+
+  /** A volume or the tender of a bid, from a file (Word, .doc, LaTeX; a tender also PDF or text). */
+  on('POST', '/v1/docs/:docId/bid/import', async (ctx) => {
+    const u = (await onDoc(ctx, ctx.params.docId, 'edit')).u!
+    const { room } = await readyRoom(ctx.params.docId)
+    const d = bidData(room)
+    if (!d.info) throw new HttpError(404, L('这个项目不是标书（没有 bid/info.json）'))
+    const filename = cleanName(ctx.query.get('filename') ?? '') || 'upload'
+    const asked = ctx.query.get('as')
+    const as = asked === 'tender' || (asked !== 'volume' && isTenderName(filename)) ? 'tender' : 'volume'
+    const bytes = await ctx.raw(MAX_UPLOAD)
+    if (as === 'tender') {
+      if (!readableKind(filename) && !/\.(txt|md)$/i.test(filename)) throw new HttpError(400, L('招标文件要是 Word（.docx、.doc）、PDF 或文本文件'))
+      const base = filename.replace(/\s+/g, ' ')
+      let p = `tender/${base}`
+      for (let n = 2; fileByPath(room.doc, p); n++) p = `tender/${n}-${base}`
+      const text = isTextPath(p) ? asText(bytes) : null
+      const blob = text === null ? await blobs.put(bytes) : null
+      await writeOnce(room, 'human', u.uid, null, (y) => {
+        if (text !== null) createTextFile(y, p, text)
+        else createBlobFile(y, p, { sha256: blob!.sha256, bytes: blob!.bytes, mime: mimeOf(p) })
+        const j = readJson(y, BID_REQUIREMENTS)
+        if (!j?.source) putText(y, BID_REQUIREMENTS, JSON.stringify({ source: p, items: Array.isArray(j?.items) ? j.items : [] }, null, 2) + '\n')
+      })
+      return { tender: p }
+    }
+    if (!/\.(docx|doc|tex)$/i.test(filename)) throw new HttpError(400, L('每一卷要是 Word（.docx、.doc）或 .tex 文件'))
+    const files = await filesFromUpload(filename, bytes)
+    const vol = volumeFor(filename, [...d.info.volumes.map((v) => v.file), ...listFiles(room.doc).map((f) => f.path)])
+    const placed = placeVolume(files, vol.file)
+    const stored = await Promise.all(placed.blobs.map(async (b) => ({ path: b.path, ...(await blobs.put(b.bytes)) })))
+    await writeOnce(room, 'human', u.uid, null, (y) => {
+      // the first volume is the main file (asked before it is added: mainFile() guesses one otherwise)
+      const first = !readInfo(readJson(y, BID_INFO)).volumes.length
+      const id = createTextFile(y, vol.file, placed.text)
+      for (const b of stored) if (!fileByPath(y, b.path)) createBlobFile(y, b.path, { sha256: b.sha256, bytes: b.bytes, mime: mimeOf(b.path) })
+      const info = readInfo(readJson(y, BID_INFO))
+      putText(y, BID_INFO, infoJson({ ...info, volumes: [...info.volumes, vol] }))
+      if (first) setMain(y, id)
+      if (files.compiler !== 'pdflatex') setCompiler(y, files.compiler)
+    })
+    return { volume: vol, warnings: files.warnings.slice(0, 20).map((w) => render(w instanceof LocalMsg ? w : String(w), ctx.lang)) }
+  })
+
+  /** Where the volumes answer each requirement (\Req where it is, the answer and deviation from a deviation table). */
+  function locateIn(room: Room) {
+    const d = bidData(room)
+    const snap = snapshot(room.doc)
+    const files = (d.info?.volumes ?? []).map((v) => v.file).filter((f) => snap.texts.some((t) => t.path === f))
+    const items = d.reqs?.items ?? []
+    const loc = locateAnswers(snap.texts, files, items, new Set(reqAnchors(snap.texts).keys()))
+    const next = items.map((r) => {
+      const a = loc.answers.get(r.id)
+      return a ? { ...r, response: r.response || a.response, deviation: r.deviation || a.deviation } : r
+    })
+    return { loc, items: next, changed: loc.answers.size > 0 }
+  }
+
+  /**
+   * After the files of an imported bid are in: the project's data (only what is still empty), the
+   * prices from its tables, the requirements from the tender, and where each is answered.
+   */
+  on('POST', '/v1/docs/:docId/bid/finish', async (ctx) => {
+    const u = (await onDoc(ctx, ctx.params.docId, 'edit')).u!
+    const { room } = await readyRoom(ctx.params.docId)
+    const d = bidData(room)
+    if (!d.info) throw new HttpError(404, L('这个项目不是标书（没有 bid/info.json）'))
+    const snap = snapshot(room.doc)
+    const present = d.info.volumes.map((v) => ({ v, text: snap.texts.find((t) => t.path === v.file)?.text })).filter((x): x is { v: (typeof x)['v']; text: string } => x.text !== undefined)
+    const vols = present.map((x) => x.text)
+    const rows = vols.map(volumeRows)
+    const src = d.reqs?.source ?? ''
+    const tenderRowsOf = src ? await tenderRows(room, src).catch(() => null) : null
+    const found = guessInfo(tenderRowsOf ?? [], rows)
+    const info = { ...d.info }
+    const filled: string[] = []
+    for (const f of INFO_FIELDS) {
+      const v = found[f.key as keyof typeof found]
+      if (v && !String(info[f.key] ?? '').trim()) {
+        ;(info as any)[f.key] = v
+        filled.push(render(L(f.label), ctx.lang))
+      }
+    }
+    if (vols.some((t) => hasCJK(t))) info.lang = 'zh'
+    // the price tables of the price volume (another volume may copy their layout without prices)
+    const isPrice = (i: number) => (/报价|价格|price/i.test(present[i].v.title + present[i].v.file) ? 0 : 1)
+    const prices = d.prices ? null : (rows.map((_, i) => i).sort((a, b) => isPrice(a) - isPrice(b)).map((i) => pricesFrom(rows[i])).find((p) => p) ?? null)
+    const extracted = !d.reqs?.items.length && tenderRowsOf ? extractRequirements(tenderRowsOf) : null
+    // the bid's own scores and 得分依据, from the scoring index it already has
+    const before = extracted ?? d.reqs?.items ?? []
+    const items0 = rows.reduce((acc, r) => scoresFrom(r, acc), before)
+    const scored = items0.filter((x, i) => x.self !== before[i].self || x.basis !== before[i].basis).length
+    await writeOnce(room, 'human', u.uid, null, (y) => {
+      putText(y, BID_INFO, infoJson(info))
+      if (prices) putText(y, BID_PRICES, JSON.stringify(prices, null, 2) + '\n')
+      if (extracted || scored) putText(y, BID_REQUIREMENTS, JSON.stringify({ source: src, items: items0 }, null, 2) + '\n')
+    })
+    const { loc, items } = locateIn(room)
+    await writeOnce(room, 'human', u.uid, null, (y) => {
+      putInserts(y, loc.inserts)
+      if (loc.answers.size) putText(y, BID_REQUIREMENTS, JSON.stringify({ source: src, items }, null, 2) + '\n')
+    })
+    return {
+      filled,
+      prices: prices?.items.length ?? 0,
+      requirements: items.length,
+      marks: tenderRowsOf ? countMarks(tenderRowsOf) : 0,
+      located: loc.inserts.length,
+      answers: loc.answers.size,
+      scored,
+      volumes: d.info.volumes.length,
+    }
+  })
+
+  /** Find where the volumes answer the requirements that are not marked yet. */
+  on('POST', '/v1/docs/:docId/bid/locate', async (ctx) => {
+    const u = (await onDoc(ctx, ctx.params.docId, 'edit')).u!
+    const { room } = await readyRoom(ctx.params.docId)
+    const d = bidData(room)
+    if (!d.info) throw new HttpError(404, L('这个项目不是标书（没有 bid/info.json）'))
+    const { loc, items, changed } = locateIn(room)
+    if (loc.inserts.length || changed)
+      await writeOnce(room, 'human', u.uid, null, (y) => {
+        putInserts(y, loc.inserts)
+        if (changed) putText(y, BID_REQUIREMENTS, JSON.stringify({ source: d.reqs?.source ?? '', items }, null, 2) + '\n')
+      })
+    return { located: loc.inserts.length, answers: loc.answers.size, open: items.length }
+  })
 
   on('POST', '/v1/docs/:docId/sign', async (ctx) => {
     const u = (await onDoc(ctx, ctx.params.docId, 'sign')).u!

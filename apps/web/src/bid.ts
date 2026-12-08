@@ -40,6 +40,9 @@ import { esc, icon, toast } from './ui'
 import { tr } from './i18n'
 import { libraryDialog } from './library'
 
+/** what the agent drafts answers for */
+const DRAFTED: Requirement['kind'][] = ['mandatory', 'component', 'qualification', 'score']
+
 export interface BidPanelOptions {
   root: HTMLElement
   ydoc: Y.Doc
@@ -133,9 +136,9 @@ export function createBidPanel(o: BidPanelOptions) {
         (v, i) => `<li class="bid-vol${v.file === main ? ' on' : ''}">
           <span class="num">${i + 1}</span>
           <div class="grow"><b>${esc(v.title || '?')}</b><span class="muted small"> · ${esc(v.file)}${fileByPath(o.ydoc, v.file)?.text ? '' : ` · <span class="bad">${tr('文件不存在')}</span>`}</span></div>
-          ${v.file === main ? `<span class="chip ok">${tr('正在看')}</span>` : `<button class="btn ghost sm" type="button" data-vol="${esc(v.file)}">${icon('eye')}${tr('看这一卷')}</button>`}
+          <span class="bid-vol-acts">${v.file === main ? `<span class="chip ok">${tr('正在看')}</span>` : `<button class="btn ghost sm" type="button" data-vol="${esc(v.file)}">${icon('eye')}${tr('看这一卷')}</button>`}
           <button class="btn ghost xs" type="button" data-open="${esc(v.file)}" title="${tr('打开')}">${icon('file')}</button>
-          <a class="btn ghost sm" href="${esc(withToken(`/v1/docs/${o.docId}/export/docx?main=${encodeURIComponent(v.file)}`))}" download title="${tr('这一卷导出为 Word（页码从排版结果填入）')}">Word</a>
+          <a class="btn ghost sm" href="${esc(withToken(`/v1/docs/${o.docId}/export/docx?main=${encodeURIComponent(v.file)}`))}" download title="${tr('这一卷导出为 Word（页码从排版结果填入）')}">Word</a></span>
         </li>`,
       )
       .join('')
@@ -177,6 +180,7 @@ export function createBidPanel(o: BidPanelOptions) {
       counts.set(r.kind, c)
     }
     const shown = reqs.items.filter((r) => (kind === 'all' || r.kind === kind) && (!onlyOpen || (!answered(r) && r.status !== 'na')))
+    const open = reqs.items.filter((r) => DRAFTED.includes(r.kind) && !answered(r) && r.status !== 'na').length
     const row = (r: Requirement) => {
       const at = anchors.get(r.id)
       const where = at ? at.map((a) => `<button class="link" data-goto="${esc(a.path)}:${a.line}">${esc(a.path)}:${a.line}</button>`).join(' ') : ''
@@ -197,6 +201,7 @@ export function createBidPanel(o: BidPanelOptions) {
             : ''
         }
         <div class="bid-row small">${where ? `${tr('应答在')} ${where}` : `<span class="muted">${tr('还没标出应答在哪里')}</span>`}<span class="grow"></span>
+          ${o.canEdit && !answered(r) && r.status !== 'na' && r.kind !== 'invalid' ? `<button class="btn ghost sm" type="button" data-draft-one="${esc(r.id)}" title="${tr('让 agent 起草这一条的应答')}">${icon('spark')}${tr('起草')}</button>` : ''}
           ${o.canEdit ? `<button class="btn ghost sm" type="button" data-mark="${esc(r.id)}" title="${tr('在光标处插入 \\Req{{0}}，标出这一条在这里应答', r.id)}">${icon('locate')}${tr('标在光标处')}</button>` : ''}
           ${o.canEdit ? `<select class="field xs" data-r="status">${[['', tr('状态')], ['done', tr('已完成')], ['deviation', tr('有偏离')], ['na', tr('不适用')]].map(([v, n]) => `<option value="${v}" ${r.status === v ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>` : ''}
         </div>
@@ -209,6 +214,14 @@ export function createBidPanel(o: BidPanelOptions) {
         <button class="btn sm" type="button" data-ask-reqs ${tenders.length ? '' : 'disabled'}>${icon('spark')}${tr('让 agent 整理')}</button>
       </div>
       <p class="muted small">${tr('提取按规则找出 ▲/★ 条款、评分项、无效情形、组成部分和资格要求，作为初稿；让 agent 对照原文核对补全。在正文里写到哪一条，就在那里“标在光标处”，评分索引表的页码就从这里来。')}</p>
+      ${
+        o.canEdit && reqs.items.length
+          ? `<div class="bid-row">
+        <button class="btn sm" type="button" data-locate title="${tr('在各卷里找和条款原文、标题对得上的地方，标出 \\Req；偏离表里的投标响应和偏离一并读进来')}">${icon('locate')}${tr('自动找应答位置')}</button>
+        <button class="btn sm" type="button" data-draft ${open ? '' : 'disabled'}>${icon('spark')}${open ? tr('让 agent 起草应答（{0} 条）', open) : tr('都已应答')}</button>
+      </div>`
+          : ''
+      }
       <div class="seg sm bid-kinds" role="group">
         ${[['all', () => tr('全部')] as const, ...KIND_NAMES]
           .filter(([k]) => k === 'all' || counts.has(k))
@@ -473,6 +486,17 @@ export function createBidPanel(o: BidPanelOptions) {
     }
     if (b('[data-ask-reqs]') && tender)
       o.askAgent(tr('对照招标文件 {0}，核对并补全 bid/requirements.json：▲/★ 条款、评分项（分值）、无效情形、投标文件组成、资格要求，逐条照原文写；已有的保留，缺的补上，拆错的改正。', tender))
+    if (b('[data-locate]')) {
+      try {
+        const r = await api<{ located: number; answers: number }>(`/v1/docs/${o.docId}/bid/locate`, {})
+        toast(r.located || r.answers ? tr('标出了 {0} 处应答，从偏离表读到 {1} 条投标响应', r.located, r.answers) : tr('没有找到新的应答位置：各卷里没有和条款原文或标题对得上的地方'))
+      } catch (err) {
+        fail(err)
+      }
+    }
+    if (b('[data-draft]')) o.askAgent(tr('起草还没应答的条款：bid/requirements.json 里还没应答的 ▲ 条款、组成部分、资格要求和评分项，逐条写进它该在的那一卷（技术条款在资信技术文件，资格在资格文件），在应答处标 \\Req{编号}，并把投标响应和偏离填进 bid/requirements.json。照招标文件原文逐条回应；公司和产品的型号、参数、证书、业绩先用资料库和以前写过的文字，查不到的写成【待确认：缺什么】，不要编。写完用 bid_check 检查，告诉我还有哪些待确认。'))
+    const one = b('[data-draft-one]')?.dataset.draftOne
+    if (one) o.askAgent(tr('起草 {0} 的应答：写进它该在的那一卷，在应答处标 \\Req{{0}}，把投标响应和偏离填进 bid/requirements.json。照招标文件原文回应；查不到的事实写成【待确认：缺什么】，不要编。', one))
     if (b('[data-ask-check]')) o.askAgent(tr('检查这份标书：先用 bid_check，再对照招标文件看偏离表、点对点应答和正文有没有矛盾，哪些分还能争取。先告诉我结果，不要改。'))
     if (b('[data-check]') || b('[data-check-all]')) {
       checking = true
