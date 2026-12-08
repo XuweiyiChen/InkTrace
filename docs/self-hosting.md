@@ -96,7 +96,7 @@ All settings live in `.env`.
 | `INKTRACE_FAST_PREVIEW` | on with bwrap | `0` turns off [fast preview](architecture.md#fast-preview) of LuaLaTeX projects; it keeps memory per open project (a long tagged paper: one to two GB, capped at 30% of the machine's) |
 | `INKTRACE_FACE_PYTHON`, `INKTRACE_FACE_MODELS` | | face check for signing |
 | `INKTRACE_FIGURE_PYTHON` | | Python with matplotlib, for figures (its Pillow also shrinks large scans put in the bid library) |
-| `INKTRACE_SOFFICE` | `/usr/bin/soffice` if there | LibreOffice, to import old Word files (`.doc`); the setup script installs `libreoffice-writer-nogui`. Without it `.doc` files are still read as text by the agent and by the bid tools |
+| `INKTRACE_SOFFICE` | `/usr/bin/soffice` if there | LibreOffice, to import old Word files (`.doc`) and the EMF/WMF pictures in Word files (made PDFs); the setup script installs `libreoffice-writer-nogui` and `libreoffice-draw-nogui`. Without it `.doc` files are still read as text by the agent and by the bid tools, and EMF/WMF pictures are left out with a note |
 | `INKTRACE_GITHUB_CLIENT_ID` | | a GitHub OAuth app's client ID with device flow on: people sign in with GitHub instead of pasting a token |
 | `INKTRACE_GITHUB_CLIENT_SECRET` | | that app's client secret: people sign in on GitHub's website and come straight back (the app's callback URL must be `https://<your address>/v1/github/callback`) |
 | `INKTRACE_ALLOW_PRIVATE_MODELS` | off | `1` lets people's keys point at plain HTTP or private addresses (a lab's own model server); keep off on a public server |

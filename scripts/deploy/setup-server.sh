@@ -88,9 +88,11 @@ if ! pandoc --version 2>/dev/null | head -1 | grep -q "pandoc $PANDOC_VERSION\$"
 fi
 note "$(pandoc --version | head -1)"
 
-# old Word files (.doc, as bids often are) are imported through LibreOffice; without it they are only read as text
-if ! command -v soffice >/dev/null 2>&1; then
-  apt-get install -y -q --no-install-recommends libreoffice-writer-nogui || note "LibreOffice not installed: .doc files are read as text, not imported"
+# old Word files (.doc, as bids often are) are imported through LibreOffice, and Word's EMF/WMF pictures
+# made PDFs (that takes its Draw part); without it .doc files are only read as text
+have_draw() { dpkg -s libreoffice-draw-nogui >/dev/null 2>&1 || dpkg -s libreoffice-draw >/dev/null 2>&1; }
+if ! command -v soffice >/dev/null 2>&1 || ! have_draw; then
+  apt-get install -y -q --no-install-recommends libreoffice-writer-nogui libreoffice-draw-nogui || note "LibreOffice not installed: .doc files are read as text, not imported, and Word pictures in EMF/WMF are left out"
 fi
 command -v soffice >/dev/null 2>&1 && note "$(soffice --version 2>/dev/null | head -1)"
 
