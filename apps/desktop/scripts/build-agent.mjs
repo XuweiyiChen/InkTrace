@@ -23,6 +23,10 @@ const here = path.dirname(fileURLToPath(import.meta.url))
 const root = path.join(here, '..')
 const cache = path.join(root, '.cache')
 const NODE_MAJOR = 24
+// The Node release, pinned: put into Node 24.24.0, the agent stops as it starts on Intel Macs
+// (dyld: "unsupported thread-local, larger than 4GB"). NODE_VERSION=24.x.y picks another;
+// the Mac jobs in .github/workflows/desktop.yml check that it starts.
+const NODE_PIN = '24.23.0'
 mkdirSync(cache, { recursive: true })
 
 const triple = process.env.TARGET || process.env.TAURI_ENV_TARGET_TRIPLE || /host: (\S+)/.exec(execFileSync('rustc', ['-vV'], { encoding: 'utf8' }))[1]
@@ -62,9 +66,7 @@ async function get(url) {
   if (!r.ok) throw new Error(`${url}: ${r.status}`)
   return Buffer.from(await r.arrayBuffer())
 }
-const versions = JSON.parse((await get('https://nodejs.org/dist/index.json')).toString())
-const version = (process.env.NODE_VERSION ? `v${process.env.NODE_VERSION.replace(/^v/, '')}` : null) ?? versions.find((v) => v.version.startsWith(`v${NODE_MAJOR}.`) && v.lts)?.version
-if (!version) throw new Error(`no Node ${NODE_MAJOR} release found`)
+const version = `v${(process.env.NODE_VERSION || NODE_PIN).replace(/^v/, '')}`
 const name = `node-${version}-${plat.dist}`
 const nodeBin = path.join(cache, name, windows ? 'node.exe' : 'bin/node')
 if (!existsSync(nodeBin)) {
